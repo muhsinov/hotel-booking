@@ -20,3 +20,13 @@ class EmailNotificationSender:
 
     def send_confirmation(self, reservation: Reservation) -> None:
         self.sent += 1
+
+
+class SmsNotificationSender:
+    """Simulated SMS: keeps the same promise, so BookingService needs no change (O in SOLID)."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    def send_confirmation(self, reservation: Reservation) -> None:
+        self.sent += 1

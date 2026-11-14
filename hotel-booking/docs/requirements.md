@@ -34,4 +34,12 @@ Proof: Maya cancels R101: True, then Free rooms 12-14 Nov: R7, R8
 A booking can be looked up by its id.
 Check: R101 → Maya, R7, 12–14 November, Confirmed.
 Proof: no demo line prints R101 directly; `BookingService.find("R101")` returns it and the demo uses the
-same lookup in `cancel("R101")` → `Maya cancels R101: True`. A printed view line is added in P04.
+same lookup in `cancel("R101")` → `Maya cancels R101: True`. Since P04 the test
+`test_a_failed_confirmation_keeps_the_booking` also looks R101 up by id (`store.find("R101")`).
+
+## R6 · Failed message
+If the confirmation cannot be sent, the booking stays saved and Accepted, and the failure is reported.
+Check: the sender fails ("The mail server is down.") → Maya still gets Accepted R101, R101 is stored, the
+result says `notification_failed`, and Omar is refused R7 13–15 because R101 still blocks it.
+Proof: `test_a_failed_confirmation_keeps_the_booking` — red (ERROR, RuntimeError) before the change in
+`reserve`, green after it (8 tests OK).

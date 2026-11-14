@@ -1,7 +1,7 @@
 """Hotel booking app (P04 structure: one job per module)."""
 from .booking import BookingResult, BookingService
 from .domain import DateRange, Guest, Reservation, ReservationStatus, Room
-from .notifications import EmailNotificationSender, NotificationSender
+from .notifications import EmailNotificationSender, NotificationSender, SmsNotificationSender
 from .stores import InMemoryReservationStore, ReservationStore
 
 __all__ = [
@@ -16,4 +16,5 @@ __all__ = [
     "ReservationStatus",
     "ReservationStore",
     "Room",
+    "SmsNotificationSender",
 ]

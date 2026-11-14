@@ -13,6 +13,7 @@ from .stores import ReservationStore
 class BookingResult:
     outcome: str  # "Accepted", "Unavailable" or "InvalidDates"
     reservation_id: str | None = None
+    notification_failed: bool = False  # R6: saved and Accepted, but the confirmation was not sent
 
     def __str__(self) -> str:
         return f"{self.outcome} {self.reservation_id}" if self.reservation_id else self.outcome
@@ -42,7 +43,10 @@ class BookingService:
         time.sleep(self.slow_step_seconds)
         reservation = Reservation(self.store.next_id(), guest, room, stay)
         self.store.save(reservation)
-        self.notifications.send_confirmation(reservation)
+        try:
+            self.notifications.send_confirmation(reservation)
+        except Exception:  # R6: a failed message must not undo or hide a saved booking
+            return BookingResult("Accepted", reservation.id, notification_failed=True)
         return BookingResult("Accepted", reservation.id)
 
     def cancel(self, reservation_id: str) -> bool:

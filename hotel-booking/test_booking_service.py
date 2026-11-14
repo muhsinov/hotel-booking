@@ -1,8 +1,8 @@
-"""Step 2: characterization tests - they describe what the P03 app does today."""
+"""Tests for the booking service after the P04 refactoring (6 characterization tests + R6 + SMS)."""
 import unittest
 from datetime import date
 
-from hotel_booking import BookingService, DateRange, EmailNotificationSender, Guest, InMemoryReservationStore, Room
+from hotel_booking import BookingService, DateRange, Guest, InMemoryReservationStore, Room, SmsNotificationSender
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -15,11 +15,24 @@ def nov(check_in: int, check_out: int) -> DateRange:
     return DateRange(date(2026, 11, check_in), date(2026, 11, check_out))
 
 
-def new_service():
+class FakeNotificationSender:
+    """Stands in for the real sender: remembers the ids, or fails on purpose."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[str] = []
+
+    def send_confirmation(self, reservation) -> None:
+        if self.fail:
+            raise RuntimeError("The mail server is down.")
+        self.sent.append(reservation.id)
+
+
+def new_service(sender=None):
     """The only place that builds the service: a refactoring changes this function, not every test."""
     store = InMemoryReservationStore()
-    email = EmailNotificationSender()
-    return BookingService([R7, R8], store, email), store, email
+    sender = sender if sender is not None else FakeNotificationSender()
+    return BookingService([R7, R8], store, sender), store, sender
 
 
 class BookingServiceTests(unittest.TestCase):
@@ -55,7 +68,22 @@ class BookingServiceTests(unittest.TestCase):
         service.reserve(MAYA, R7, nov(12, 14))
         service.reserve(OMAR, R7, nov(13, 15))
         service.reserve(NORA, R7, nov(14, 16))
-        self.assertEqual(2, email.sent)
+        self.assertEqual(["R101", "R102"], email.sent)
+
+    def test_a_failed_confirmation_keeps_the_booking(self):
+        service, store, _ = new_service(FakeNotificationSender(fail=True))
+        result = service.reserve(MAYA, R7, nov(12, 14))
+        self.assertEqual("Accepted R101", str(result))
+        self.assertTrue(result.notification_failed)
+        self.assertIsNotNone(store.find("R101"))
+        self.assertEqual("Unavailable", str(service.reserve(OMAR, R7, nov(13, 15))))
+
+    def test_sms_confirmations_work_without_changing_booking_service(self):
+        sms = SmsNotificationSender()
+        service, _, _ = new_service(sms)
+        service.reserve(MAYA, R7, nov(12, 14))
+        service.reserve(NORA, R8, nov(12, 14))
+        self.assertEqual(2, sms.sent)
 
 
 if __name__ == "__main__":
