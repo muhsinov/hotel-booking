@@ -175,3 +175,49 @@ line 9. After removing the line: `Contracts: 3 kept, 0 broken.`
 - Demo: `python main.py` prints the same nine lines as in "Before" (`diff` of the two outputs is empty).
 - Race: `python main.py --race` still prints `Confirmed reservations for R7 on 12-14 Nov: 2` and
   `Double booking!` (same as "Before"; P09 fixes it).
+
+# P07 design notes
+
+## API decisions
+
+Contract: docs/openapi.yaml (3 operations, 5 error titles). Checked with `openapi-spec-validator
+docs/openapi.yaml` → `docs/openapi.yaml: OK` (a local validator in the project's .venv, instead of
+uploading the file to editor.swagger.io).
+
+- Order of free rooms: the room number is text, so rooms come in text order and R10 comes before R7;
+  "after" compares text the same way, so a client continues a page with `after=<last number>`.
+- What a client compares: the `title` of an error (Unavailable, InvalidDates, UnknownRoom, InvalidRequest,
+  NotFound). `detail` is a sentence for people and may be reworded at any time.
+- Room type: not a fixed list in the contract. It is data from the rooms table (Standard, Deluxe today),
+  so a new type is one new row, not a new API version.
+
+## API tests
+
+`test_api.py`, FastAPI's TestClient with the list store (no server, no database):
+
+- Search: GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14 → 200 and the exact body with R7 and R8.
+- Book, then book again: POST Maya R7 12–14 → 201 `{"id":"R101",...}`; POST Omar R7 13–15 → 409 Unavailable.
+- Wrong dates: POST with checkOut = checkIn (R8 15–15) → 400 InvalidDates as application/problem+json.
+- Cancel twice: POST Maya, DELETE /reservations/R101 → 204, again → 404 NotFound.
+
+Run: `python -m unittest` → `Ran 12 tests in 0.123s` / `OK`, then `lint-imports` → `Contracts: 3 kept, 0 broken.`
+(15 green). Changing the expected 409 to 201 made it red on purpose: `AssertionError: 201 != 409`,
+`FAILED (failures=1)`; changed back, green again.
+
+Before PostgreSQL (list store, Step 5): Maya booked R7 (201 R102), I stopped the app and started it again, and the
+search answered R7 and R8 free (`"rooms":[{"number":"R7",...},{"number":"R8",...}]`): the booking was lost with
+the app's memory.
+
+## After
+
+- Checks: `python -m unittest -v` → `Ran 12 tests in 0.118s` / `OK`, and `lint-imports` → `Contracts: 3 kept,
+  0 broken.` (15 green). `--demo` prints the same nine lines as P06; `--race` still ends with
+  `Double booking!` (P09 fixes it).
+- The seven requests against PostgreSQL (docs/api-check.md): all seven answers exactly as the contract says
+  (200 R7+R8, 201 R101, 409 Unavailable, 400 InvalidDates, 200 R8 only, 204, 404 NotFound).
+- Restart check: Maya booked again (201 R102), I stopped and restarted the app, and the search answered only R8
+  free. psql shows `R101 | Maya | R7 | ... | Cancelled` and `R102 | Maya | R7 | ... | Confirmed`.
+- The database keeps two rules by itself: a second R101 gave `duplicate key value violates unique constraint
+  "reservations_pkey"`, and a 15–15 Nov row gave `violates check constraint "reservations_check"`.
+- Local difference: port 5432 is taken on this laptop, so PostgreSQL is published on 15432 and the app runs with
+  `HOTEL_DB_PORT=15432`.
