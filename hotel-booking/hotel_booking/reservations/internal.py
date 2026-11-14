@@ -1,21 +1,8 @@
-"""The storage promise and the in-memory store that keeps it."""
+"""Reservations' internal code: the list store. Only main.py and the tests create it."""
 from __future__ import annotations
 
-from typing import Protocol
-
-from .domain import DateRange, Reservation, Room
-
-
-class ReservationStore(Protocol):
-    """Interface: what BookingService needs from wherever reservations are kept."""
-
-    def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
-
-    def next_id(self) -> str: ...
-
-    def save(self, reservation: Reservation) -> None: ...
-
-    def find(self, reservation_id: str) -> Reservation | None: ...
+from hotel_booking.rooms import Room
+from hotel_booking.reservations.domain import DateRange, Reservation
 
 
 class InMemoryReservationStore:

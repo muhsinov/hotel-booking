@@ -1,20 +1,5 @@
-"""Hotel booking app (P04 structure: one job per module)."""
-from .booking import BookingResult, BookingService
-from .domain import DateRange, Guest, Reservation, ReservationStatus, Room
-from .notifications import EmailNotificationSender, NotificationSender, SmsNotificationSender
-from .stores import InMemoryReservationStore, ReservationStore
+"""Hotel booking app after P06: one program with four modules (rooms, reservations, payments, notifications).
 
-__all__ = [
-    "BookingResult",
-    "BookingService",
-    "DateRange",
-    "EmailNotificationSender",
-    "Guest",
-    "InMemoryReservationStore",
-    "NotificationSender",
-    "Reservation",
-    "ReservationStatus",
-    "ReservationStore",
-    "Room",
-    "SmsNotificationSender",
-]
+Each module's __init__.py is its public contract; internal.py holds the code that only its own module,
+main.py and the tests may import. pyproject.toml lists the borders that lint-imports checks.
+"""

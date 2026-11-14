@@ -1,6 +1,7 @@
-"""P04 - Hotel booking: the same app as P03, in a cleaner structure.
+"""P06 - Hotel booking as a modular monolith: the same app as P04, sorted into four modules.
 
-This entry point is the composition root: the only place that picks the real store and sender.
+This file is the wiring (composition root): the only app file that names internal classes.
+It picks the room catalog, the store and the sender and passes them into BookingService.
 
 Run:  python main.py          the requirement examples
       python main.py --race   two guests book the same room at the same moment
@@ -12,18 +13,15 @@ import threading
 import time
 from datetime import date
 
-from hotel_booking import (
-    BookingResult,
-    BookingService,
-    DateRange,
-    EmailNotificationSender,
-    Guest,
-    InMemoryReservationStore,
-    Room,
-)
+from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
+from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.rooms import Room
+from hotel_booking.rooms.internal import InMemoryRoomCatalog
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
+CATALOG = InMemoryRoomCatalog([R7, R8])
 MAYA = Guest("Maya", "maya@example.com")
 OMAR = Guest("Omar", "omar@example.com")
 NORA = Guest("Nora", "nora@example.com")
@@ -40,7 +38,7 @@ def free_rooms_line(service: BookingService, stay: DateRange) -> str:
 def demo() -> None:
     store = InMemoryReservationStore()
     email = EmailNotificationSender()
-    service = BookingService([R7, R8], store, email)
+    service = BookingService(CATALOG.all(), store, email)
     print(free_rooms_line(service, nov(12, 14)))
     print(f"Maya books R7 {nov(12, 14)}: {service.reserve(MAYA, R7, nov(12, 14))}")
     print(f"Omar books R7 {nov(13, 15)}: {service.reserve(OMAR, R7, nov(13, 15))}")
@@ -54,7 +52,7 @@ def demo() -> None:
 
 def race() -> None:
     store = InMemoryReservationStore()
-    service = BookingService([R7, R8], store, EmailNotificationSender(), slow_step_seconds=0.5)
+    service = BookingService(CATALOG.all(), store, EmailNotificationSender(), slow_step_seconds=0.5)
     stay = nov(12, 14)
     results: dict[str, BookingResult] = {}
 

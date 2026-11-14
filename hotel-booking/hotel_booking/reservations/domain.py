@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 
+from hotel_booking.rooms import Room
+
 
 @dataclass(frozen=True)
 class DateRange:
@@ -27,12 +29,6 @@ class DateRange:
 class Guest:
     name: str
     email: str
-
-
-@dataclass(frozen=True)
-class Room:
-    number: str
-    type: str
 
 
 class ReservationStatus(Enum):

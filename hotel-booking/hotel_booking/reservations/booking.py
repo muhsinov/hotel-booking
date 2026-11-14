@@ -1,12 +1,25 @@
-"""BookingService: the booking steps. It depends only on the two promises."""
+"""BookingService and the store promise. Uses only the public contracts of Rooms and Notifications."""
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import Protocol
 
-from .domain import DateRange, Guest, Reservation, Room
-from .notifications import NotificationSender
-from .stores import ReservationStore
+from hotel_booking.notifications import Confirmation, NotificationSender
+from hotel_booking.rooms import Room
+from hotel_booking.reservations.domain import DateRange, Guest, Reservation
+
+
+class ReservationStore(Protocol):
+    """Interface: what BookingService needs from wherever reservations are kept."""
+
+    def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
+
+    def next_id(self) -> str: ...
+
+    def save(self, reservation: Reservation) -> None: ...
+
+    def find(self, reservation_id: str) -> Reservation | None: ...
 
 
 @dataclass(frozen=True)
@@ -44,7 +57,10 @@ class BookingService:
         reservation = Reservation(self.store.next_id(), guest, room, stay)
         self.store.save(reservation)
         try:
-            self.notifications.send_confirmation(reservation)
+            # Notifications gets its own message: the five fields it needs, not the Reservation.
+            self.notifications.send_confirmation(
+                Confirmation(reservation.id, guest.email, room.number, stay.check_in, stay.check_out)
+            )
         except Exception:  # R6: a failed message must not undo or hide a saved booking
             return BookingResult("Accepted", reservation.id, notification_failed=True)
         return BookingResult("Accepted", reservation.id)
