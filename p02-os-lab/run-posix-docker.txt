@@ -1,0 +1,19 @@
+Linux 6.18.40.1-microsoft-standard-WSL2
+Python 3.12.16
+FORK-DEMO: parent PID=10 is about to fork.
+FORK-DEMO: parent created PID=12; waiting for it.
+CHILD: started
+CHILD: PID=12 PPID=10
+CHILD: platform=Linux Python=3.12.16
+CHILD: CPU phase for 0.75 seconds...
+CHILD: CPU phase complete (11231711 loop iterations).
+CHILD: press Enter to continue and write synthetic lab output: CHILD: wrote synthetic data to output/child-result.txt
+CHILD: exiting with code 7.
+FORK-DEMO: waited for PID=12; exit code=7
+--- saved file:
+P02 synthetic lab output
+child_pid=12
+parent_pid=10
+platform=Linux
+cpu_iterations=11231711
+requested_exit_code=7

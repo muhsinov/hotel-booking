@@ -1,0 +1,10 @@
+PARENT: starting child with this Python runtime: C:\Users\Asus\AppData\Local\Programs\Python\Python312\python.exe
+PARENT: child PID is 27708; waiting for it to exit.
+CHILD: started
+CHILD: PID=27708 PPID=22404
+CHILD: platform=Windows Python=3.12.7
+CHILD: CPU phase for 1.5 seconds...
+CHILD: CPU phase complete (20381802 loop iterations).
+CHILD: press Enter to continue and write synthetic lab output: CHILD: wrote synthetic data to output\child-result.txt
+CHILD: exiting with code 0.
+PARENT: wait() returned; child exit code was 0.
