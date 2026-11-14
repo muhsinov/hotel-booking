@@ -82,6 +82,9 @@ class ReservationStore:
         self._reservations: list[Reservation] = []
         self._next_number = 101
 
+    def count(self) -> int:
+        return len(self._reservations)
+
     def has_overlap(self, room: Room, stay: DateRange) -> bool:
         return any(r.blocks(room, stay) for r in self._reservations)
 
