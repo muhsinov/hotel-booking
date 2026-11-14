@@ -1,0 +1,30 @@
+# course reference material (never committed)
+_reference/
+
+# secrets / local env
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.bak
+.claude/settings.local.json
+
+# runtime output
+*.log
