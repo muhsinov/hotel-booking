@@ -102,3 +102,76 @@ After Step 7 (fake sender, R6, SMS): the R6 test first ran red against the old `
 `FAILED (errors=1)`); after the `try/except` in `reserve` the run is `Ran 8 tests` / `OK`. The demo is still
 identical to P03 and the race still prints "Double booking!". Adding `SmsNotificationSender` did not touch
 `booking.py`: its only diff against `c29e05a` is the R6 change.
+
+# P06 design notes
+
+## Before
+
+Run before moving anything (P05 code, unchanged since P04):
+
+- Tests: `python -m unittest -v` → `Ran 8 tests in 0.002s` / `OK` (8 of 8 green).
+- Demo: `python main.py` → the nine lines from P04, `Free rooms 12-14 Nov: R7, R8` … `Confirmation emails sent: 2`.
+- Race: `python main.py --race` → `Confirmed reservations for R7 on 12-14 Nov: 2` / `Double booking! Both
+  requests checked before either one saved.`
+
+## Modules
+
+| Module | Public contract (others may use) | Internal code (only the module, the wiring and the tests) |
+|---|---|---|
+| Rooms | Room, the room catalog promise (RoomCatalog) | InMemoryRoomCatalog |
+| Reservations | BookingService, BookingResult, Reservation, DateRange, Guest, ReservationStatus, the store promise (ReservationStore) | InMemoryReservationStore |
+| Payments | PaymentStatus, the payment service promise (PaymentService) | SimulatedPaymentService |
+| Notifications | Confirmation, the notification sender promise (NotificationSender) | EmailNotificationSender, SmsNotificationSender |
+
+Note from Step 2 (Python only): creating the empty package `hotel_booking/notifications/` next to the old
+`hotel_booking/notifications.py` made the tests red at once, because Python imports the package before the
+file of the same name:
+
+```text
+ImportError: cannot import name 'NotificationSender' from 'hotel_booking.notifications' (...\hotel_booking\notifications\__init__.py)
+```
+
+It went green again in Step 3, when the Notifications contract was written into the package and the old file
+was deleted. Every later move was followed by `python -m unittest`: 8 tests, OK.
+
+## Architecture rules
+
+Checked by `lint-imports` (import-linter 2.16, contracts in `pyproject.toml`):
+
+1. Reservations uses only the public contracts of other modules: BookingService may use the Notifications
+   contract (Confirmation, NotificationSender), never the email sender.
+2. Rooms does not depend on any other module: it knows nothing about reservations, money or messages.
+3. Payments and Notifications do not depend on Reservations: the arrows point one way, from Reservations
+   outwards, so there is no dependency circle.
+
+## Broken on purpose
+
+Prediction: rule 1 fails and names `reservations.booking` and `notifications.internal`. After adding
+`from hotel_booking.notifications.internal import EmailNotificationSender` to
+`hotel_booking/reservations/booking.py`, the 8 tests still passed (`OK`), and only `lint-imports` failed
+(exit code 1):
+
+```text
+Reservations uses only the public contracts of other modules BROKEN
+Rooms does not depend on any other module KEPT
+Payments and Notifications do not depend on Reservations KEPT
+...
+hotel_booking.reservations is not allowed to import
+hotel_booking.notifications.internal:
+
+-   hotel_booking.reservations.booking -> hotel_booking.notifications.internal
+(l.9)
+
+Contracts: 2 kept, 1 broken.
+```
+
+Rule 1 failed and named `hotel_booking.reservations.booking` and `hotel_booking.notifications.internal`,
+line 9. After removing the line: `Contracts: 3 kept, 0 broken.`
+
+## After
+
+- Tests: `python -m unittest -v` → `Ran 8 tests in 0.000s` / `OK`; `lint-imports` → `Contracts: 3 kept,
+  0 broken.` (11 green checks).
+- Demo: `python main.py` prints the same nine lines as in "Before" (`diff` of the two outputs is empty).
+- Race: `python main.py --race` still prints `Confirmed reservations for R7 on 12-14 Nov: 2` and
+  `Double booking!` (same as "Before"; P09 fixes it).
