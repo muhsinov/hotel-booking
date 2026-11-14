@@ -1,23 +1,31 @@
-"""P06 - Hotel booking as a modular monolith: the same app as P04, sorted into four modules.
+"""P07 - Hotel booking as a web app on http://localhost:5080.
 
 This file is the wiring (composition root): the only app file that names internal classes.
 It picks the room catalog, the store and the sender and passes them into BookingService.
 
-Run:  python main.py          the requirement examples
-      python main.py --race   two guests book the same room at the same moment
+Run:  python main.py          the HTTP API on http://localhost:5080
+      python main.py --demo   the requirement examples (in memory)
+      python main.py --race   two guests book the same room at the same moment (in memory)
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date
 
+import uvicorn
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from hotel_booking.api import create_app
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.notifications.internal import EmailNotificationSender
 from hotel_booking.rooms import Room
-from hotel_booking.rooms.internal import InMemoryRoomCatalog
+from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -75,5 +83,28 @@ def race() -> None:
         print("Double booking! Both requests checked before either one saved.")
 
 
+def run_api() -> None:
+    # The wiring for the web app: PostgreSQL from docker-compose.yml. HOTEL_DB_PORT is set when 5432 is taken
+    # (on this laptop: 15432, see docker-compose.yml).
+    engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
+    rooms = PostgresRoomCatalog(engine).all()
+    email = EmailNotificationSender()
+
+    @contextmanager
+    def unit_of_work():
+        # One request: a fresh store over its own session; save what changed at the end.
+        with Session(engine) as session:
+            store = PostgresReservationStore(session, rooms)
+            yield BookingService(rooms, store, email)
+            store.save_changes()
+
+    uvicorn.run(create_app(rooms, unit_of_work), host="localhost", port=5080)
+
+
 if __name__ == "__main__":
-    race() if "--race" in sys.argv else demo()
+    if "--demo" in sys.argv:
+        demo()
+    elif "--race" in sys.argv:
+        race()
+    else:
+        run_api()
