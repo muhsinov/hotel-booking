@@ -2,7 +2,7 @@
 import unittest
 from datetime import date
 
-from hotel_booking import BookingService, DateRange, EmailSender, Guest, ReservationStore, Room
+from hotel_booking import BookingService, DateRange, EmailNotificationSender, Guest, InMemoryReservationStore, Room
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -17,8 +17,8 @@ def nov(check_in: int, check_out: int) -> DateRange:
 
 def new_service():
     """The only place that builds the service: a refactoring changes this function, not every test."""
-    store = ReservationStore()
-    email = EmailSender()
+    store = InMemoryReservationStore()
+    email = EmailNotificationSender()
     return BookingService([R7, R8], store, email), store, email
 
 
