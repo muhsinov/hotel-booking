@@ -62,8 +62,12 @@ def main() -> None:
     print()
     accepted = sum(1 for status, _ in answers.values() if status == 201)
     print(f"Confirmed reservations for R7 on 12-14 Nov: {accepted}")
-    print("DOUBLE BOOKED: the room has two confirmed reservations for the same nights." if accepted > 1
-          else "CORRECT: one booking was accepted and one was refused.")
+    if accepted > 1:
+        print("DOUBLE BOOKED: the room has two confirmed reservations for the same nights.")
+    elif accepted == 1:
+        print("CORRECT: one booking was accepted and one was refused.")
+    else:
+        print("NOTHING ACCEPTED: R7 was already booked for these nights before the race. Free it and run again.")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,19 @@
-"""The four API tests: HTTP in, HTTP out, with the reservations in a list (no server, no database).
+"""The API tests: HTTP in, HTTP out, with the reservations in a list (no server, no database).
+The last two (P09) are about two bookings for one room at the same moment.
 
 Run them with the other tests from the hotel-booking folder:  python -m unittest -v
 """
+import threading
 import unittest
 from contextlib import contextmanager
+from datetime import date
 
 from fastapi.testclient import TestClient
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailNotificationSender
-from hotel_booking.reservations import BookingService
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
 
@@ -42,11 +45,12 @@ class InMemoryKeyValueStore:
         self._values[key] = str(int(self._values.get(key, "0")) + 1)
 
 
-def new_client() -> TestClient:
+def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds: float = 0) -> TestClient:
     """The web app with the in-memory store and cache; FastAPI's TestClient sends the requests without a network."""
     stats = Stats()
-    service = BookingService([R7, R8], CountingReservationStore(InMemoryReservationStore(), stats),
-                             EmailNotificationSender())
+    store = store if store is not None else InMemoryReservationStore()
+    service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailNotificationSender(),
+                             slow_step_seconds=slow_step_seconds)
 
     @contextmanager
     def unit_of_work():
@@ -102,6 +106,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(ONLY_R8, client.get(SEARCH).text)
         self.assertEqual(204, client.delete("/reservations/R101").status_code)
         self.assertEqual(BOTH_FREE, client.get(SEARCH).text)
+
+    def test_two_bookings_at_the_same_moment_give_the_room_one_reservation(self):
+        # The race of tools/race_http.py: both requests pass the pre-check, and only one may be saved.
+        store = InMemoryReservationStore()
+        client = new_client(store, slow_step_seconds=0.3)
+        statuses: list[int] = []
+        same_nights = {**MAYA, "guestName": "Omar", "guestEmail": "omar@example.com"}
+        requests = [threading.Thread(target=lambda body=body: statuses.append(
+            client.post("/reservations", json=body).status_code)) for body in (MAYA, same_nights)]
+        for request in requests:
+            request.start()
+        for request in requests:
+            request.join()
+        self.assertEqual([201, 409], sorted(statuses))
+        self.assertEqual(1, store.confirmed_for(R7, DateRange(date(2026, 11, 12), date(2026, 11, 14))))
+
+    def test_the_store_refuses_an_overlapping_save_without_the_pre_check(self):
+        # What the exclusion constraint does in PostgreSQL, the list store does too: save itself refuses.
+        store = InMemoryReservationStore()
+        store.save(Reservation("R101", Guest("Maya", "maya@example.com"), R7,
+                               DateRange(date(2026, 11, 12), date(2026, 11, 14))))
+        with self.assertRaises(OverlapRejected):
+            store.save(Reservation("R102", Guest("Omar", "omar@example.com"), R7,
+                                   DateRange(date(2026, 11, 13), date(2026, 11, 15))))
+        self.assertEqual(1, store.confirmed_for(R7, DateRange(date(2026, 11, 12), date(2026, 11, 15))))
 
 
 if __name__ == "__main__":

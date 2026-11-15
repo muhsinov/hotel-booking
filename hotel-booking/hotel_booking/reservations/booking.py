@@ -10,6 +10,14 @@ from hotel_booking.rooms import Room
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 
 
+class OverlapRejected(Exception):
+    """The store refused a save that would give a room two Confirmed reservations sharing a night.
+
+    Every store keeps this promise in its own way: the list store checks under its lock, PostgreSQL with
+    the exclusion constraint reservations_no_overlap. BookingService answers Unavailable, as the pre-check does.
+    """
+
+
 class ReservationStore(Protocol):
     """Interface: what BookingService needs from wherever reservations are kept."""
 
@@ -20,7 +28,10 @@ class ReservationStore(Protocol):
         counting the rows cannot, because two requests that count before either has saved both get R101."""
         ...
 
-    def save(self, reservation: Reservation) -> None: ...
+    def save(self, reservation: Reservation) -> None:
+        """Writes the reservation. Raises OverlapRejected instead if the room already has a Confirmed
+        reservation sharing a night: the pre-check in reserve() can be overtaken, this cannot."""
+        ...
 
     def find(self, reservation_id: str) -> Reservation | None: ...
 
@@ -58,7 +69,11 @@ class BookingService:
             return BookingResult("Unavailable")
         time.sleep(self.slow_step_seconds)
         reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
-        self.store.save(reservation)
+        try:
+            self.store.save(reservation)
+        except OverlapRejected:
+            # Another booking saved an overlapping stay after our check and before our save.
+            return BookingResult("Unavailable")
         try:
             # Notifications gets its own message: the five fields it needs, not the Reservation.
             self.notifications.send_confirmation(

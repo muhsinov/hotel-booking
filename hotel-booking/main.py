@@ -86,6 +86,8 @@ def race() -> None:
     print(f"Confirmed reservations for R7 on {stay}: {confirmed}")
     if confirmed > 1:
         print("Double booking! Both requests checked before either one saved.")
+    else:
+        print("Only one guest has R7.")
 
 
 def run_api() -> None:

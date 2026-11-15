@@ -5,12 +5,18 @@ import threading
 from datetime import date
 
 from sqlalchemy import exists, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from hotel_booking.rooms import Room
+from hotel_booking.reservations.booking import OverlapRejected
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 
 NEXT_RESERVATION_NUMBER = text("SELECT nextval('reservation_ids')")
+# The exclusion constraint in db/init.sql and the SQLSTATE PostgreSQL gives when it refuses a row.
+# Only this pair means "the room is taken"; any other IntegrityError (a duplicate id is 23505) is a real fault.
+NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
+EXCLUSION_VIOLATION = "23P01"
 
 
 class InMemoryReservationStore:
@@ -19,7 +25,8 @@ class InMemoryReservationStore:
     def __init__(self) -> None:
         self._reservations: list[Reservation] = []
         self._next_number = 101
-        self._lock = threading.Lock()  # two threads must never be handed the same number
+        # One lock for the number and for check-and-append: no other thread can fit in between.
+        self._lock = threading.Lock()
 
     def count(self) -> int:
         return len(self._reservations)
@@ -34,7 +41,10 @@ class InMemoryReservationStore:
             return reservation_id
 
     def save(self, reservation: Reservation) -> None:
-        self._reservations.append(reservation)
+        with self._lock:  # this list is the whole database here, so the lock is its constraint
+            if self.has_overlap(reservation.room, reservation.stay):
+                raise OverlapRejected(f"{reservation.room.number} already has a confirmed reservation for these nights.")
+            self._reservations.append(reservation)
 
     def find(self, reservation_id: str) -> Reservation | None:
         return next((r for r in self._reservations if r.id == reservation_id), None)
@@ -81,11 +91,21 @@ class PostgresReservationStore:
         return self._session.scalar(select(exists(self._confirmed(room, stay))))
 
     def save(self, reservation: Reservation) -> None:
-        self._session.add(ReservationRow(
+        row = ReservationRow(
             id=reservation.id, guest_name=reservation.guest.name, guest_email=reservation.guest.email,
             room=reservation.room.number, check_in=reservation.stay.check_in,
-            check_out=reservation.stay.check_out, status=reservation.status.value))
-        self._session.flush()  # INSERT now: a second R101 is refused here
+            check_out=reservation.stay.check_out, status=reservation.status.value)
+        try:
+            # A savepoint, so a refused INSERT undoes only itself and the request can still commit.
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()  # INSERT now: the constraint answers here, not at commit
+        except IntegrityError as error:
+            if (getattr(error.orig, "sqlstate", None) == EXCLUSION_VIOLATION
+                    and error.orig.diag.constraint_name == NO_OVERLAP_CONSTRAINT):
+                raise OverlapRejected(
+                    f"{reservation.room.number} already has a confirmed reservation for these nights.") from error
+            raise
 
     def find(self, reservation_id: str) -> Reservation | None:
         row = self._session.get(ReservationRow, reservation_id)
