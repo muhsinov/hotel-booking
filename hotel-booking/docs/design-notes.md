@@ -221,3 +221,21 @@ the app's memory.
   "reservations_pkey"`, and a 15–15 Nov row gave `violates check constraint "reservations_check"`.
 - Local difference: port 5432 is taken on this laptop, so PostgreSQL is published on 15432 and the app runs with
   `HOTEL_DB_PORT=15432`.
+
+# P08 design notes
+
+## Cache rule
+
+Booking and cancelling never read the cache: BookingService asks PostgreSQL, the source of truth. Only the
+free-room search reads Redis.
+
+## After
+
+- Checks: `python -m unittest -v` → `Ran 14 tests in 0.314s` / `OK`; `lint-imports` → `Contracts: 3 kept,
+  0 broken.` (17 green). `--demo` prints the same nine lines; `--race` still ends with `Double booking!`.
+- Measurements (docs/cache-experiment.md): no cache 2,000 database queries, average 5.6 ms, p95 10.5 ms;
+  cache-aside 2 queries, 999 hits, average 2.0 ms, p95 4.2 ms. A last run at the end gave the same counts and
+  average 3.4 ms, p95 5.8 ms: the times move from run to run on this laptop, the counts do not.
+- Stale result and its fix: before invalidation the search still listed R7 after Maya booked it (Omar still
+  got 409 from PostgreSQL); with `INCR availability:version` after every 201/204 the next search answered R8 only.
+- Local difference: Redis is published on 16379 (6379 is taken here), so the app runs with HOTEL_REDIS_PORT=16379.
