@@ -1,13 +1,16 @@
 """Reservations' internal code: the list store and the PostgreSQL store. Only main.py and the tests create them."""
 from __future__ import annotations
 
+import threading
 from datetime import date
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from hotel_booking.rooms import Room
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
+
+NEXT_RESERVATION_NUMBER = text("SELECT nextval('reservation_ids')")
 
 
 class InMemoryReservationStore:
@@ -16,6 +19,7 @@ class InMemoryReservationStore:
     def __init__(self) -> None:
         self._reservations: list[Reservation] = []
         self._next_number = 101
+        self._lock = threading.Lock()  # two threads must never be handed the same number
 
     def count(self) -> int:
         return len(self._reservations)
@@ -23,10 +27,11 @@ class InMemoryReservationStore:
     def has_overlap(self, room: Room, stay: DateRange) -> bool:
         return any(r.blocks(room, stay) for r in self._reservations)
 
-    def next_id(self) -> str:
-        reservation_id = f"R{self._next_number}"
-        self._next_number += 1
-        return reservation_id
+    def next_reservation_id(self) -> str:
+        with self._lock:
+            reservation_id = f"R{self._next_number}"
+            self._next_number += 1
+            return reservation_id
 
     def save(self, reservation: Reservation) -> None:
         self._reservations.append(reservation)
@@ -67,8 +72,10 @@ class PostgresReservationStore:
     def count(self) -> int:
         return self._session.scalar(select(func.count()).select_from(ReservationRow))
 
-    def next_id(self) -> str:
-        return f"R{101 + self.count()}"  # as before: R101, R102 ...; the primary key refuses a second R101
+    def next_reservation_id(self) -> str:
+        # The sequence in db/init.sql: nextval never hands the same number to two requests, and it
+        # neither waits for nor rolls back with the transaction that asked.
+        return f"R{self._session.scalar(NEXT_RESERVATION_NUMBER)}"
 
     def has_overlap(self, room: Room, stay: DateRange) -> bool:
         return self._session.scalar(select(exists(self._confirmed(room, stay))))

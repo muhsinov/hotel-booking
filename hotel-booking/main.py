@@ -1,4 +1,4 @@
-"""P07 - Hotel booking as a web app on http://localhost:5080.
+"""P09 - Hotel booking as a web app on http://localhost:5080 (HOTEL_PORT changes the port).
 
 This file is the wiring (composition root): the only app file that names internal classes.
 It picks the room catalog, the store and the sender and passes them into BookingService.
@@ -6,6 +6,9 @@ It picks the room catalog, the store and the sender and passes them into Booking
 Run:  python main.py          the HTTP API on http://localhost:5080
       python main.py --demo   the requirement examples (in memory)
       python main.py --race   two guests book the same room at the same moment (in memory)
+
+HOTEL_SLOW_STEP makes every booking wait that many seconds between checking and saving, so the
+race in tools/race_http.py happens on every run. Only on your own laptop.
 """
 from __future__ import annotations
 
@@ -95,16 +98,19 @@ def run_api() -> None:
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
     cache = AvailabilityCache(RedisKeyValueStore(redis))
+    slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))  # P09: widen the gap between check and save
 
     @contextmanager
     def unit_of_work():
         # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, CountingReservationStore(store, stats), email)
+            yield BookingService(rooms, CountingReservationStore(store, stats), email, slow_step_seconds=slow_step)
             store.save_changes()
 
-    uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost", port=5080)
+    # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
+    uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost",
+                port=int(os.getenv("HOTEL_PORT", "5080")))
 
 
 if __name__ == "__main__":

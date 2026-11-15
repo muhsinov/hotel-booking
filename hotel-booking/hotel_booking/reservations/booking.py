@@ -15,7 +15,10 @@ class ReservationStore(Protocol):
 
     def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
 
-    def next_id(self) -> str: ...
+    def next_reservation_id(self) -> str:
+        """The id for the next reservation. Only the store can hand out an id no other request also gets:
+        counting the rows cannot, because two requests that count before either has saved both get R101."""
+        ...
 
     def save(self, reservation: Reservation) -> None: ...
 
@@ -54,7 +57,7 @@ class BookingService:
         if self.store.has_overlap(room, stay):
             return BookingResult("Unavailable")
         time.sleep(self.slow_step_seconds)
-        reservation = Reservation(self.store.next_id(), guest, room, stay)
+        reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
         self.store.save(reservation)
         try:
             # Notifications gets its own message: the five fields it needs, not the Reservation.
