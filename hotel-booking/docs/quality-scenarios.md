@@ -44,7 +44,7 @@
 | Artifact | BookingService.reserve and the reservation store |
 | Response | One guest of each pair gets Accepted, the other Unavailable |
 | Measure | Exactly 1 Confirmed reservation per pair; 0 double bookings out of 100 pairs |
-| Checked in | P09 |
+| Checked in | P09 (race tool, one pair per run: before the constraint every run double-booked; after it, one 201 and one 409 with one and with two instances. The 100-pair run is not done yet) |
 
 ## S4 · Security: reading another guest's reservation
 

@@ -239,3 +239,32 @@ free-room search reads Redis.
 - Stale result and its fix: before invalidation the search still listed R7 after Maya booked it (Omar still
   got 409 from PostgreSQL); with `INCR availability:version` after every 201/204 the next search answered R8 only.
 - Local difference: Redis is published on 16379 (6379 is taken here), so the app runs with HOTEL_REDIS_PORT=16379.
+
+# P09 design notes
+
+## Where the booking rule lives
+
+- PostgreSQL keeps it: the exclusion constraint `reservations_no_overlap` (db/init.sql). The pre-check in
+  `reserve()` stays in front for the ordinary case; `OverlapRejected` from `save` gives the same Unavailable
+  (409). Decision and costs: docs/adr-003-booking-concurrency.md; trace and measurements: docs/interleaving.md.
+- The store contract gained `next_reservation_id()` (PostgreSQL: the sequence `reservation_ids`; list store:
+  a counter under its lock) and the promise that `save` raises `OverlapRejected` instead of writing an overlap.
+- The PostgreSQL store maps only SQLSTATE 23P01 on `reservations_no_overlap`; the INSERT runs in a savepoint
+  so the request's transaction can still commit after a refusal.
+- `HOTEL_SLOW_STEP` (seconds between check and save) and `HOTEL_PORT` are read in main.py only; the slow
+  step is for the race tool on this laptop, never anywhere else.
+- The guard table of Steps 5 and 6 was dropped again; it never reached db/init.sql.
+
+## After
+
+- Checks: `python -m unittest` -> `Ran 16 tests` / `OK`; `lint-imports` -> `Contracts: 3 kept, 0 broken.`
+  (19 green). `--demo` prints the same nine lines; `--race` now ends with `Only one guest has R7.`
+- `python tools/race_http.py` (one instance) and `python tools/race_http.py http://localhost:5081` (two
+  instances): one 201 and one 409 each time; psql shows one Confirmed reservation of R7 for 12-14 Nov.
+- A direct INSERT in psql is refused by `reservations_no_overlap`.
+- My running database was not recreated: it keeps the P07/P08 rows, the cancelled race rows and the gaps
+  in the ids. The constraint, the extension and the sequence were added with psql; a fresh database built
+  from db/init.sql (a throwaway `initcheck` database in the same container, dropped afterwards) gave
+  nextval 101, refused an overlapping 13-15 Nov insert and accepted Nora's 14-16 Nov.
+- Local difference, as before: PostgreSQL on 15432 and Redis on 16379 (HOTEL_DB_PORT, HOTEL_REDIS_PORT).
+
