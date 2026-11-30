@@ -5,11 +5,11 @@ import threading
 from datetime import date
 
 from sqlalchemy import exists, func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from hotel_booking.rooms import Room
-from hotel_booking.reservations.booking import OverlapRejected
+from hotel_booking.reservations.booking import BookingResult, OverlapRejected, StoredBooking
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 
 NEXT_RESERVATION_NUMBER = text("SELECT nextval('reservation_ids')")
@@ -17,6 +17,42 @@ NEXT_RESERVATION_NUMBER = text("SELECT nextval('reservation_ids')")
 # Only this pair means "the room is taken"; any other IntegrityError (a duplicate id is 23505) is a real fault.
 NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
 EXCLUSION_VIOLATION = "23P01"
+DEADLOCK_DETECTED = "40P01"
+
+
+class PostgresIdempotencyStore:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def claim(self, key: str, request_hash: str) -> StoredBooking | None:
+        inserted = self._session.scalar(text("""
+            INSERT INTO idempotency_keys (key, request_hash)
+            VALUES (:key, :request_hash)
+            ON CONFLICT (key) DO NOTHING
+            RETURNING key
+        """), {"key": key, "request_hash": request_hash})
+        if inserted is not None:
+            return None
+        # Under READ COMMITTED, a separate statement sees the winning transaction's committed row.
+        saved = self._session.execute(text("""
+            SELECT request_hash, reservation_id, notification_failed
+            FROM idempotency_keys WHERE key = :key
+        """), {"key": key}).one()
+        if saved.reservation_id is None:
+            raise RuntimeError("A committed idempotency key has no reservation.")
+        return StoredBooking(saved.request_hash, BookingResult("Accepted", saved.reservation_id,
+                                                               saved.notification_failed))
+
+    def complete(self, key: str, result: BookingResult) -> None:
+        self._session.execute(text("""
+            UPDATE idempotency_keys
+            SET reservation_id = :reservation_id, notification_failed = :notification_failed
+            WHERE key = :key
+        """), {"key": key, "reservation_id": result.reservation_id,
+               "notification_failed": result.notification_failed})
+
+    def release(self, key: str) -> None:
+        self._session.execute(text("DELETE FROM idempotency_keys WHERE key = :key"), {"key": key})
 
 
 class InMemoryReservationStore:
@@ -91,21 +127,25 @@ class PostgresReservationStore:
         return self._session.scalar(select(exists(self._confirmed(room, stay))))
 
     def save(self, reservation: Reservation) -> None:
-        row = ReservationRow(
-            id=reservation.id, guest_name=reservation.guest.name, guest_email=reservation.guest.email,
-            room=reservation.room.number, check_in=reservation.stay.check_in,
-            check_out=reservation.stay.check_out, status=reservation.status.value)
-        try:
-            # A savepoint, so a refused INSERT undoes only itself and the request can still commit.
-            with self._session.begin_nested():
-                self._session.add(row)
-                self._session.flush()  # INSERT now: the constraint answers here, not at commit
-        except IntegrityError as error:
-            if (getattr(error.orig, "sqlstate", None) == EXCLUSION_VIOLATION
-                    and error.orig.diag.constraint_name == NO_OVERLAP_CONSTRAINT):
-                raise OverlapRejected(
-                    f"{reservation.room.number} already has a confirmed reservation for these nights.") from error
-            raise
+        for attempt in range(2):
+            row = ReservationRow(
+                id=reservation.id, guest_name=reservation.guest.name, guest_email=reservation.guest.email,
+                room=reservation.room.number, check_in=reservation.stay.check_in,
+                check_out=reservation.stay.check_out, status=reservation.status.value)
+            try:
+                # A refused INSERT rolls back to this savepoint, leaving the outer claim in place.
+                with self._session.begin_nested():
+                    self._session.add(row)
+                    self._session.flush()
+                return
+            except DBAPIError as error:
+                code = getattr(error.orig, "sqlstate", None)
+                if code == DEADLOCK_DETECTED and attempt == 0:
+                    continue
+                if code == EXCLUSION_VIOLATION and error.orig.diag.constraint_name == NO_OVERLAP_CONSTRAINT:
+                    raise OverlapRejected(
+                        f"{reservation.room.number} already has a confirmed reservation for these nights.") from error
+                raise
 
     def find(self, reservation_id: str) -> Reservation | None:
         row = self._session.get(ReservationRow, reservation_id)

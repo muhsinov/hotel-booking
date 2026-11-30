@@ -46,6 +46,24 @@ class BookingResult:
         return f"{self.outcome} {self.reservation_id}" if self.reservation_id else self.outcome
 
 
+class IdempotencyKeyReused(Exception):
+    """The key already belongs to a different booking request."""
+
+
+@dataclass(frozen=True)
+class StoredBooking:
+    request_hash: str
+    result: BookingResult
+
+
+class IdempotencyStore(Protocol):
+    """Claims and reservations share the same transaction."""
+
+    def claim(self, key: str, request_hash: str) -> StoredBooking | None: ...
+    def complete(self, key: str, result: BookingResult) -> None: ...
+    def release(self, key: str) -> None: ...
+
+
 class BookingService:
     def __init__(
         self,
@@ -53,11 +71,13 @@ class BookingService:
         store: ReservationStore,
         notifications: NotificationSender,
         slow_step_seconds: float = 0,
+        idempotency: IdempotencyStore | None = None,
     ) -> None:
         self.rooms = rooms
         self.store = store
         self.notifications = notifications
         self.slow_step_seconds = slow_step_seconds  # 0 normally; the race demo makes this step slow
+        self._idempotency = idempotency
 
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
         return [room for room in self.rooms if not self.store.has_overlap(room, stay)]
@@ -82,6 +102,23 @@ class BookingService:
         except Exception:  # R6: a failed message must not undo or hide a saved booking
             return BookingResult("Accepted", reservation.id, notification_failed=True)
         return BookingResult("Accepted", reservation.id)
+
+    def reserve_with_key(self, guest: Guest, room: Room, stay: DateRange, key: str,
+                         request_hash: str) -> tuple[BookingResult, bool]:
+        if self._idempotency is None:
+            raise RuntimeError("This booking service has no idempotency store.")
+        previous = self._idempotency.claim(key, request_hash)
+        if previous is not None:
+            if previous.request_hash != request_hash:
+                raise IdempotencyKeyReused
+            return previous.result, True
+
+        result = self.reserve(guest, room, stay)
+        if result.outcome == "Accepted":
+            self._idempotency.complete(key, result)
+        else:
+            self._idempotency.release(key)
+        return result, False
 
     def cancel(self, reservation_id: str) -> bool:
         reservation = self.store.find(reservation_id)

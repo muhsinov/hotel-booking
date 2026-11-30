@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailNotificationSender
-from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, StoredBooking
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
 
@@ -45,12 +45,32 @@ class InMemoryKeyValueStore:
         self._values[key] = str(int(self._values.get(key, "0")) + 1)
 
 
+class TestIdempotencyStore:
+    """A sequential test fixture. The PostgreSQL store owns concurrent claims."""
+
+    def __init__(self):
+        self.hashes = {}
+        self.bookings = {}
+
+    def claim(self, key, request_hash):
+        if key in self.bookings:
+            return self.bookings[key]
+        self.hashes[key] = request_hash
+        return None
+
+    def complete(self, key, result):
+        self.bookings[key] = StoredBooking(self.hashes.pop(key), result)
+
+    def release(self, key):
+        del self.hashes[key]
+
+
 def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds: float = 0) -> TestClient:
     """The web app with the in-memory store and cache; FastAPI's TestClient sends the requests without a network."""
     stats = Stats()
     store = store if store is not None else InMemoryReservationStore()
     service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailNotificationSender(),
-                             slow_step_seconds=slow_step_seconds)
+                             slow_step_seconds=slow_step_seconds, idempotency=TestIdempotencyStore())
 
     @contextmanager
     def unit_of_work():
@@ -74,6 +94,37 @@ class ApiTests(unittest.TestCase):
         second = client.post("/reservations", json=OMAR)
         self.assertEqual(409, second.status_code)
         self.assertEqual("Unavailable", second.json()["title"])
+
+    def test_same_key_replays_the_booking_without_creating_another(self):
+        store = InMemoryReservationStore()
+        client = new_client(store)
+        headers = {"Idempotency-Key": "k-7f3a"}
+        first = client.post("/reservations", json=MAYA, headers=headers)
+        replay = client.post("/reservations", json=dict(reversed(list(MAYA.items()))), headers=headers)
+        self.assertEqual(201, first.status_code)
+        self.assertEqual(201, replay.status_code)
+        self.assertEqual(first.content, replay.content)
+        self.assertEqual(1, store.count())
+
+    def test_a_key_cannot_be_used_for_a_different_room(self):
+        store = InMemoryReservationStore()
+        client = new_client(store)
+        headers = {"Idempotency-Key": "k-7f3a"}
+        self.assertEqual(201, client.post("/reservations", json=MAYA, headers=headers).status_code)
+        reused = client.post("/reservations", json={**MAYA, "room": "R8"}, headers=headers)
+        self.assertEqual(422, reused.status_code)
+        self.assertEqual("IdempotencyKeyReused", reused.json()["title"])
+        self.assertEqual(1, store.count())
+
+    def test_distinct_keys_create_distinct_bookings(self):
+        store = InMemoryReservationStore()
+        client = new_client(store)
+        first = client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "first"})
+        second = client.post("/reservations", json={**MAYA, "room": "R8"},
+                             headers={"Idempotency-Key": "second"})
+        self.assertEqual((201, 201), (first.status_code, second.status_code))
+        self.assertNotEqual(first.json()["id"], second.json()["id"])
+        self.assertEqual(2, store.count())
 
     def test_wrong_dates_answer_400_with_problem_details(self):
         response = new_client().post("/reservations",

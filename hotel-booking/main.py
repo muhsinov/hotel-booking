@@ -27,7 +27,9 @@ from sqlalchemy.orm import Session
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
+from hotel_booking.reservations.internal import (
+    InMemoryReservationStore, PostgresIdempotencyStore, PostgresReservationStore,
+)
 from hotel_booking.notifications.internal import BufferedNotificationSender, EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
@@ -112,7 +114,8 @@ def run_api() -> None:
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
             out = BufferedNotificationSender()
-            yield BookingService(rooms, CountingReservationStore(store, stats), out, slow_step_seconds=slow_step)
+            yield BookingService(rooms, CountingReservationStore(store, stats), out,
+                                 slow_step_seconds=slow_step, idempotency=PostgresIdempotencyStore(session))
             store.save_changes()
         for message in out.messages:
             notifications.send_confirmation(message)

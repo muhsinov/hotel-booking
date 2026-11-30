@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.2.0
+  version: 1.3.0
   description: Search free rooms, book a room, cancel a reservation, and read what the searches cost.
 servers:
   - url: http://localhost:5080
@@ -49,6 +49,11 @@ paths:
     post:
       operationId: reserve
       summary: Book a room for a stay
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional client-generated key. An identical retry after a successful booking returns the original response.
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
       requestBody:
         required: true
         content:
@@ -64,10 +69,13 @@ paths:
               example: { id: R101, status: Confirmed, notificationFailed: false }
         "400":
           $ref: "#/components/responses/Problem"
-          description: InvalidRequest when the body is not JSON (or not sent as application/json) or a field is missing, empty or not text; InvalidDates when a date is not a date such as 2026-11-12 or checkOut is not after checkIn; UnknownRoom when the hotel has no such room.
+          description: InvalidRequest for malformed booking input or an invalid Idempotency-Key. InvalidDates for invalid dates. UnknownRoom when the hotel has no such room.
         "409":
           $ref: "#/components/responses/Problem"
           description: Unavailable when the room is booked for at least one night of the stay.
+        "422":
+          $ref: "#/components/responses/Problem"
+          description: IdempotencyKeyReused when the key already belongs to a different booking request.
   /reservations/{id}:
     delete:
       operationId: cancel
@@ -88,10 +96,10 @@ paths:
     get:
       operationId: getStats
       summary: What the searches cost since the app started
-      description: Four counters for measuring the search. They start at 0 when the app starts and count this running app only (each instance has its own). databaseQueries counts every question the reservation store sends to PostgreSQL.
+      description: Search and notification counters for this running instance. databaseQueries counts calls made through the reservation store.
       responses:
         "200":
-          description: The four counters.
+          description: Search and notification counters.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Stats" }
@@ -152,7 +160,7 @@ components:
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused]
           description: The error's name. Clients compare this value; detail is for people.
         status: { type: integer }
         detail: { type: string }

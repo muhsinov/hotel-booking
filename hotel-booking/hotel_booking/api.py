@@ -6,6 +6,8 @@ which store the endpoints use, through unit_of_work.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import threading
 from contextlib import AbstractContextManager
@@ -13,12 +15,14 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
-from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore
+from hotel_booking.reservations import (
+    BookingResult, BookingService, DateRange, Guest, IdempotencyKeyReused, Reservation, ReservationStore,
+)
 from hotel_booking.rooms import Room
 
 # One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService,
@@ -153,9 +157,12 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         })
 
     @app.post("/reservations")
-    def reserve(body: Any = Body(None)) -> JSONResponse:
+    def reserve(body: Any = Body(None),
+                keys: list[str] | None = Header(None, alias="Idempotency-Key")) -> JSONResponse:
         if not isinstance(body, dict) or not all(isinstance(body.get(f), str) and body[f] for f in FIELDS):
             return problem(400, "InvalidRequest", BODY_DETAIL)
+        if keys is not None and (len(keys) != 1 or not re.fullmatch(r"[A-Za-z0-9._~-]{1,128}", keys[0])):
+            return problem(400, "InvalidRequest", "Send one Idempotency-Key with 1 to 128 URL-safe characters.")
         check_in, check_out = parse_date(body["checkIn"]), parse_date(body["checkOut"])
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
@@ -163,10 +170,20 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         if room is None:
             return problem(400, "UnknownRoom", f"There is no room {body['room']}.")
 
-        with unit_of_work() as service:
-            result = service.reserve(Guest(body["guestName"], body["guestEmail"]), room,
-                                     DateRange(check_in, check_out))
-        if result.outcome == "Accepted":
+        guest = Guest(body["guestName"], body["guestEmail"])
+        stay = DateRange(check_in, check_out)
+        replay = False
+        try:
+            with unit_of_work() as service:
+                if keys is None:
+                    result = service.reserve(guest, room, stay)
+                else:
+                    payload = json.dumps([body[field] for field in FIELDS], separators=(",", ":"))
+                    request_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                    result, replay = service.reserve_with_key(guest, room, stay, keys[0], request_hash)
+        except IdempotencyKeyReused:
+            return problem(422, "IdempotencyKeyReused", "This key was used for a different request.")
+        if result.outcome == "Accepted" and not replay:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
         return to_http(result)
 
