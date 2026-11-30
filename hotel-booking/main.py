@@ -28,7 +28,7 @@ from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
-from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.notifications.internal import BufferedNotificationSender, EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
@@ -95,24 +95,35 @@ def run_api() -> None:
     # HOTEL_REDIS_PORT are set when 5432 or 6379 is taken (on this laptop: 15432 and 16379).
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
     rooms = PostgresRoomCatalog(engine).all()
-    email = EmailNotificationSender()
-    stats = Stats()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
     cache = AvailabilityCache(RedisKeyValueStore(redis))
     slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))  # P09: widen the gap between check and save
+    notifications = QueuedNotificationSender(
+        EmailNotificationSender(send_seconds=float(os.getenv("HOTEL_EMAIL_SECONDS", "0"))),
+        capacity=int(os.getenv("HOTEL_QUEUE_CAPACITY", "10")),
+        workers=int(os.getenv("HOTEL_WORKERS", "1")),
+    )
+    stats = Stats(notifications.counts)
 
     @contextmanager
     def unit_of_work():
         # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, CountingReservationStore(store, stats), email, slow_step_seconds=slow_step)
+            out = BufferedNotificationSender()
+            yield BookingService(rooms, CountingReservationStore(store, stats), out, slow_step_seconds=slow_step)
             store.save_changes()
+        for message in out.messages:
+            notifications.send_confirmation(message)
 
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
-    uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost",
-                port=int(os.getenv("HOTEL_PORT", "5080")))
+    try:
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost",
+                    port=int(os.getenv("HOTEL_PORT", "5080")))
+    finally:
+        notifications.close()
+        print("Confirmation queue drained:", notifications.counts())
 
 
 if __name__ == "__main__":

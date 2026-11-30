@@ -96,7 +96,9 @@ class ApiTests(unittest.TestCase):
         first = client.get(SEARCH)
         second = client.get(SEARCH)
         self.assertEqual(first.text, second.text)
-        self.assertEqual({"searches": 2, "databaseQueries": 2, "cacheHits": 1, "cacheMisses": 1},
+        self.assertEqual({"searches": 2, "databaseQueries": 2, "cacheHits": 1, "cacheMisses": 1,
+                          "notificationsAccepted": 0, "notificationsRejected": 0,
+                          "notificationsCompleted": 0, "notificationsQueued": 0},
                          client.get("/stats").json())
 
     def test_a_booking_and_a_cancel_make_the_next_search_fresh(self):

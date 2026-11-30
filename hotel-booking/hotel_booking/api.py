@@ -32,12 +32,12 @@ DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
 
 
 class Stats:
-    """The four counters of GET /stats. FastAPI runs requests on several threads at once,
-    so a lock makes every += 1 exact."""
+    """Thread-safe search counters and a snapshot from the notification worker."""
 
-    def __init__(self) -> None:
+    def __init__(self, notification_counts: Callable[[], dict[str, int]] | None = None) -> None:
         self._lock = threading.Lock()
         self._counts = {"searches": 0, "databaseQueries": 0, "cacheHits": 0, "cacheMisses": 0}
+        self._notification_counts = notification_counts
 
     def add(self, name: str) -> None:
         with self._lock:
@@ -45,7 +45,11 @@ class Stats:
 
     def as_dict(self) -> dict[str, int]:
         with self._lock:
-            return dict(self._counts)
+            counts = dict(self._counts)
+        notifications = (self._notification_counts() if self._notification_counts else
+                         {"notificationsAccepted": 0, "notificationsRejected": 0,
+                          "notificationsCompleted": 0, "notificationsQueued": 0})
+        return counts | notifications
 
 
 class CountingReservationStore:
