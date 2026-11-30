@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.3.0
-  description: Search free rooms, book a room, cancel a reservation, and read what the searches cost.
+  version: 1.4.0
+  description: Search free rooms, book, view or cancel a reservation, and inspect application counters.
 servers:
   - url: http://localhost:5080
 paths:
@@ -29,9 +29,16 @@ paths:
           in: query
           description: The last room number of the previous page (the value of "next").
           schema: { type: string }
+        - name: hotel-wrote-at
+          in: cookie
+          description: A recent write sends a cache miss to the primary.
+          schema: { type: string }
       responses:
         "200":
           description: The free rooms, in text order of the room number (R10 comes before R7).
+          headers:
+            Hotel-Read-From:
+              $ref: "#/components/headers/HotelReadFrom"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Availability" }
@@ -63,6 +70,9 @@ paths:
       responses:
         "201":
           description: Booked. The id names the new reservation.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/RecentWrite"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Reservation" }
@@ -77,6 +87,36 @@ paths:
           $ref: "#/components/responses/Problem"
           description: IdempotencyKeyReused when the key already belongs to a different booking request.
   /reservations/{id}:
+    get:
+      operationId: findReservation
+      summary: Look up a reservation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: R101
+        - name: hotel-wrote-at
+          in: cookie
+          description: A recent write temporarily sends the read to the primary.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The reservation, including cancelled reservations.
+          headers:
+            Hotel-Read-From:
+              $ref: "#/components/headers/HotelReadFrom"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReservationDetails" }
+        "404":
+          description: The chosen database does not currently have this reservation.
+          headers:
+            Hotel-Read-From:
+              $ref: "#/components/headers/HotelReadFrom"
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
     delete:
       operationId: cancel
       summary: Cancel a confirmed reservation
@@ -89,6 +129,9 @@ paths:
       responses:
         "204":
           description: Cancelled. The nights are free again.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/RecentWrite"
         "404":
           $ref: "#/components/responses/Problem"
           description: NotFound when there is no confirmed reservation with this id.
@@ -104,6 +147,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Stats" }
 components:
+  headers:
+    HotelReadFrom:
+      description: Database that served the read. Redis cache hits omit this header.
+      schema: { type: string, enum: [primary, replica] }
+    RecentWrite:
+      description: The hotel-wrote-at cookie permits reads from the primary for five seconds.
+      schema: { type: string }
   schemas:
     Room:
       type: object
@@ -142,6 +192,15 @@ components:
         notificationFailed:
           type: boolean
           description: Indicates a synchronous notification error. For background delivery, queue refusals are counted in GET /stats and failed delivery attempts are logged.
+    ReservationDetails:
+      type: object
+      required: [id, room, checkIn, checkOut, status]
+      properties:
+        id: { type: string, example: R101 }
+        room: { type: string, example: R7 }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        status: { type: string, enum: [Confirmed, Cancelled] }
     Stats:
       type: object
       required: [searches, databaseQueries, cacheHits, cacheMisses, notificationsAccepted, notificationsRejected, notificationsCompleted, notificationsQueued]

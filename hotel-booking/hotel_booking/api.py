@@ -10,12 +10,13 @@ import hashlib
 import json
 import re
 import threading
+import time
 from contextlib import AbstractContextManager
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
-from fastapi import Body, FastAPI, Header
+from fastapi import Body, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
@@ -28,11 +29,18 @@ from hotel_booking.rooms import Room
 # One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService,
 # and whatever changed is saved when the with-block ends.
 UnitOfWork = Callable[[], AbstractContextManager[BookingService]]
+ReadResult = TypeVar("ReadResult")
 
 CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
 DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
+WRITE_COOKIE = "hotel-wrote-at"
+PRIMARY_READ_SECONDS = 5
+
+
+class ReplicaUnavailable(Exception):
+    """The replica did not serve the read. It may be retried on the primary."""
 
 
 class Stats:
@@ -107,9 +115,28 @@ def to_http(result: BookingResult) -> JSONResponse:
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
 
 
-def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache) -> FastAPI:
+def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
+               *, replica_reads: UnitOfWork | None = None, clock: Callable[[], float] = time.time) -> FastAPI:
     # docs/openapi.yaml is the contract, so FastAPI must not publish one of its own.
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+    def read(request: Request, query: Callable[[BookingService], ReadResult]) -> tuple[ReadResult, str]:
+        stamp = request.cookies.get(WRITE_COOKIE, "")
+        recent = bool(re.fullmatch(r"[0-9]{1,16}", stamp)) and 0 <= (
+            int(clock() * 1000) - int(stamp)
+        ) < PRIMARY_READ_SECONDS * 1000
+        if replica_reads is not None and not recent:
+            try:
+                with replica_reads() as service:
+                    return query(service), "replica"
+            except ReplicaUnavailable:
+                pass
+        with unit_of_work() as service:
+            return query(service), "primary"
+
+    def mark_write(request: Request, response: Response) -> None:
+        response.set_cookie(WRITE_COOKIE, str(int(clock() * 1000)), max_age=PRIMARY_READ_SECONDS,
+                            httponly=True, samesite="lax", secure=request.url.scheme == "https")
 
     @app.exception_handler(RequestValidationError)
     def not_json(request, error) -> JSONResponse:
@@ -124,7 +151,8 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         return JSONResponse(stats.as_dict())
 
     @app.get("/rooms/availability")
-    def find_free_rooms(checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> JSONResponse:
+    def find_free_rooms(request: Request, checkIn: str = "", checkOut: str = "",
+                        limit: str = "20", after: str = "") -> JSONResponse:
         check_in, check_out = parse_date(checkIn), parse_date(checkOut)
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
@@ -138,14 +166,15 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         # Cache-aside (L04): Redis first; only on a miss ask PostgreSQL, then keep a copy.
         key = cache.key(checkIn, checkOut)
         cached = cache.get(key)
+        headers = {}
         if cached is not None:
             stats.add("cacheHits")
             numbers = cached.split(",")
             free = [room for room in rooms if room.number in numbers]
         else:
             stats.add("cacheMisses")
-            with unit_of_work() as service:
-                free = service.find_free_rooms(stay)
+            free, source = read(request, lambda service: service.find_free_rooms(stay))
+            headers["Hotel-Read-From"] = source
             cache.set(key, ",".join(sorted(room.number for room in free)))
         # Cursor pagination (L04): the rooms after the last one the client has seen, in text order.
         rest = sorted((room for room in free if room.number > after), key=lambda room: room.number)
@@ -154,10 +183,10 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             "checkIn": checkIn, "checkOut": checkOut,
             "rooms": [{"number": room.number, "type": room.type} for room in page],
             "next": page[-1].number if len(rest) > len(page) else None,
-        })
+        }, headers=headers)
 
     @app.post("/reservations")
-    def reserve(body: Any = Body(None),
+    def reserve(request: Request, body: Any = Body(None),
                 keys: list[str] | None = Header(None, alias="Idempotency-Key")) -> JSONResponse:
         if not isinstance(body, dict) or not all(isinstance(body.get(f), str) and body[f] for f in FIELDS):
             return problem(400, "InvalidRequest", BODY_DETAIL)
@@ -185,15 +214,34 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             return problem(422, "IdempotencyKeyReused", "This key was used for a different request.")
         if result.outcome == "Accepted" and not replay:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
-        return to_http(result)
+        response = to_http(result)
+        if result.outcome == "Accepted":
+            mark_write(request, response)
+        return response
+
+    @app.get("/reservations/{reservation_id}")
+    def find_reservation(request: Request, reservation_id: str) -> JSONResponse:
+        reservation, source = read(request, lambda service: service.find(reservation_id))
+        if reservation is None:
+            response = problem(404, "NotFound", f"There is no reservation {reservation_id}.")
+        else:
+            response = JSONResponse({"id": reservation.id, "room": reservation.room.number,
+                                     "checkIn": reservation.stay.check_in.isoformat(),
+                                     "checkOut": reservation.stay.check_out.isoformat(),
+                                     "status": reservation.status.value})
+        response.headers["Hotel-Read-From"] = source
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.delete("/reservations/{reservation_id}")
-    def cancel(reservation_id: str) -> Response:
+    def cancel(request: Request, reservation_id: str) -> Response:
         with unit_of_work() as service:
             cancelled = service.cancel(reservation_id)
         if not cancelled:
             return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
         cache.invalidate()  # after the unit of work: the cancel is saved in PostgreSQL
-        return Response(status_code=204)
+        response = Response(status_code=204)
+        mark_write(request, response)
+        return response
 
     return app

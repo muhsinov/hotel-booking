@@ -4,13 +4,14 @@ The last two (P09) are about two bookings for one room at the same moment.
 Run them with the other tests from the hotel-booking folder:  python -m unittest -v
 """
 import threading
+import time
 import unittest
 from contextlib import contextmanager
 from datetime import date
 
 from fastapi.testclient import TestClient
 
-from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api import CountingReservationStore, ReplicaUnavailable, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailNotificationSender
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, StoredBooking
@@ -65,7 +66,8 @@ class TestIdempotencyStore:
         del self.hashes[key]
 
 
-def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds: float = 0) -> TestClient:
+def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds: float = 0,
+               *, replica_reads=None, clock=time.time) -> TestClient:
     """The web app with the in-memory store and cache; FastAPI's TestClient sends the requests without a network."""
     stats = Stats()
     store = store if store is not None else InMemoryReservationStore()
@@ -76,7 +78,8 @@ def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds:
     def unit_of_work():
         yield service  # a list in memory has nothing to save at the end of a request
 
-    return TestClient(create_app([R7, R8], unit_of_work, stats, AvailabilityCache(InMemoryKeyValueStore())))
+    return TestClient(create_app([R7, R8], unit_of_work, stats, AvailabilityCache(InMemoryKeyValueStore()),
+                                 replica_reads=replica_reads, clock=clock))
 
 
 class ApiTests(unittest.TestCase):
@@ -141,6 +144,63 @@ class ApiTests(unittest.TestCase):
         second = client.delete("/reservations/R101")
         self.assertEqual(404, second.status_code)
         self.assertEqual("NotFound", second.json()["title"])
+
+    def test_a_just_booked_reservation_can_be_read(self):
+        client = new_client()
+        book = client.post("/reservations", json=MAYA)
+        response = client.get(f"/reservations/{book.json()['id']}")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("primary", response.headers["Hotel-Read-From"])
+        self.assertEqual({"id": "R101", "room": "R7", "checkIn": "2026-11-12", "checkOut": "2026-11-14",
+                          "status": "Confirmed"}, response.json())
+
+    def test_cancelling_also_sets_a_recent_write_cookie(self):
+        client = new_client()
+        client.post("/reservations", json=MAYA)
+        response = client.delete("/reservations/R101")
+        self.assertEqual(204, response.status_code)
+        self.assertIn("hotel-wrote-at", response.cookies)
+
+    def test_client_reads_primary_for_five_seconds_while_replica_is_behind(self):
+        now = 100.0
+        behind = InMemoryReservationStore()
+
+        @contextmanager
+        def replica_reads():
+            yield BookingService([R7, R8], behind, EmailNotificationSender())
+
+        writer = new_client(replica_reads=replica_reads, clock=lambda: now)
+        book = writer.post("/reservations", json=MAYA)
+        path = f"/reservations/{book.json()['id']}"
+        self.assertIn("Max-Age=5", book.headers["set-cookie"])
+        cookie = {"Cookie": f"hotel-wrote-at={book.cookies['hotel-wrote-at']}"}
+        reader = TestClient(writer.app)
+
+        now += 4.999
+        fresh = reader.get(path, headers=cookie)
+        alone = reader.get(path)
+        self.assertEqual((200, "primary"), (fresh.status_code, fresh.headers["Hotel-Read-From"]))
+        self.assertEqual((404, "replica"), (alone.status_code, alone.headers["Hotel-Read-From"]))
+        self.assertEqual("private, no-store", alone.headers["Cache-Control"])
+
+        now = 105.0
+        expired = reader.get(path, headers=cookie)
+        self.assertEqual((404, "replica"), (expired.status_code, expired.headers["Hotel-Read-From"]))
+
+    def test_an_unavailable_replica_falls_back_to_primary(self):
+        @contextmanager
+        def replica_reads():
+            raise ReplicaUnavailable
+            yield
+
+        writer = new_client(replica_reads=replica_reads)
+        book = writer.post("/reservations", json=MAYA)
+        reader = TestClient(writer.app)
+        reservation = reader.get(f"/reservations/{book.json()['id']}")
+        search = reader.get(SEARCH)
+        self.assertEqual((200, "primary"), (reservation.status_code, reservation.headers["Hotel-Read-From"]))
+        self.assertEqual("primary", search.headers["Hotel-Read-From"])
+        self.assertNotIn("Hotel-Read-From", reader.get(SEARCH).headers)
 
     def test_the_second_search_is_answered_by_the_cache(self):
         client = new_client()

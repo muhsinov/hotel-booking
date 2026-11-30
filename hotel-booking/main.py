@@ -22,9 +22,10 @@ from datetime import date
 import uvicorn
 from redis import Redis
 from sqlalchemy import create_engine
+from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
-from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api import CountingReservationStore, ReplicaUnavailable, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import (
@@ -96,6 +97,13 @@ def run_api() -> None:
     # The wiring for the web app: PostgreSQL and Redis from docker-compose.yml. HOTEL_DB_PORT and
     # HOTEL_REDIS_PORT are set when 5432 or 6379 is taken (on this laptop: 15432 and 16379).
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
+    replica_port = os.getenv("HOTEL_REPLICA_PORT", "5433")
+    replica_engine = create_engine(
+        f"postgresql+psycopg://hotel:hotel@localhost:{replica_port}/hotel",
+        pool_pre_ping=True, pool_timeout=2,
+        connect_args={"connect_timeout": 2,
+                      "options": "-c statement_timeout=1500 -c default_transaction_read_only=on"},
+    )
     rooms = PostgresRoomCatalog(engine).all()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
@@ -120,12 +128,30 @@ def run_api() -> None:
         for message in out.messages:
             notifications.send_confirmation(message)
 
+    @contextmanager
+    def replica_reads():
+        try:
+            with Session(replica_engine) as session:
+                store = PostgresReservationStore(session, rooms)
+                yield BookingService(rooms, CountingReservationStore(store, stats), BufferedNotificationSender())
+        except PoolTimeout as error:
+            raise ReplicaUnavailable from error
+        except DBAPIError as error:
+            code = getattr(error.orig, "sqlstate", None)
+            if (error.connection_invalidated or (isinstance(error, OperationalError) and code is None)
+                    or code in {"40001", "57014", "57P01", "57P02", "57P03"}
+                    or (code and code.startswith("08"))):
+                raise ReplicaUnavailable from error
+            raise
+
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
     try:
-        uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost",
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, replica_reads=replica_reads), host="localhost",
                     port=int(os.getenv("HOTEL_PORT", "5080")))
     finally:
         notifications.close()
+        replica_engine.dispose()
+        engine.dispose()
         print("Confirmation queue drained:", notifications.counts())
 
 

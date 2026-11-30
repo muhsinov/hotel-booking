@@ -2,22 +2,43 @@
 services:
   db:
     image: postgres:18
+    command: [postgres, -c, hba_file=/etc/postgresql/hotel-pg_hba.conf, -c, max_slot_wal_keep_size=512MB]
     environment:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
       POSTGRES_PASSWORD: hotel       # for your laptop only
     ports:
-      - "15432:5432"                # 5432 is taken on this laptop: the app reads HOTEL_DB_PORT=15432
+      - "127.0.0.1:15432:5432"      # 5432 is taken on this laptop: use HOTEL_DB_PORT=15432
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # runs once, on the first start
       - ./db/p11-idempotency.sql:/docker-entrypoint-initdb.d/p11-idempotency.sql:ro
+      - ./db/p12-replication.sql:/docker-entrypoint-initdb.d/p12-replication.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/hotel-pg_hba.conf:ro
       - hotel-data:/var/lib/postgresql                          # the data survives a restart
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, hotel, -d, hotel]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  replica:
+    image: postgres:18
+    entrypoint: [bash, /usr/local/bin/hotel-standby.sh]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./db/standby.sh:/usr/local/bin/hotel-standby.sh:ro
+      - replica-data:/var/lib/postgresql
 
   cache:
     image: redis:8
     ports:
-      - "16379:6379"                # P08: copies of search answers, nothing that must survive; 6379 is taken
+      - "127.0.0.1:16379:6379"      # P08: copies of search answers; 6379 is taken
                                     # on this laptop, so the app reads HOTEL_REDIS_PORT=16379
 
 volumes:
   hotel-data:
+  replica-data:
