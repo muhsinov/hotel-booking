@@ -32,3 +32,42 @@ The same booking, R902, with `PREPARE TRANSACTION` instead of `COMMIT`.
 After the two `COMMIT PREPARED` statements `pg_prepared_xacts` was empty on both servers. The promises
 outlived the sessions that made them: whoever comes back - you, or a restarted coordinator - can finish
 the job, because each side is still holding its half.
+
+## Kill the coordinator between the phases (Step 5)
+
+The app was started with `HOTEL_CRASH_BETWEEN_PHASES=1`. Maya booked R7 for 12-14 November
+(`docs/requests/maya-r7.json`). The app wrote its decision and stopped at once with `os._exit`: curl
+got no answer, and the app's last line was
+
+    HOTEL_CRASH_BETWEEN_PHASES: booking-R108 and payment-R108 are prepared and the decision is written; stopping before either database is told.
+
+(R108 here because earlier bookings in this lab used the sequence; the number is whatever the sequence gave.)
+
+**What was left.** One promise on each server: `booking-R108` in the hotel database and `payment-R108`
+in payments. Maya's balance still showed 260.00, and `decisions` held `R108 | commit`.
+
+**Who waited, and on what.** With the app restarted normally, Omar booked R7 for 13-15 November
+(`docs/requests/omar-r7.json`). The 13th is one of Maya's nights, so his INSERT waited for her promise: no
+answer, no error, no timeout. In the hotel database `pg_stat_activity` showed his backend with
+`wait_event_type = Lock`, `wait_event = transactionid` and `pg_blocking_pids` = `{0}`: blocked by no
+session at all.
+
+**The locks nobody holds.** `pg_locks WHERE pid IS NULL` listed six locks in the hotel database
+(`RowExclusiveLock` on `reservations` and `reservation_ids`, `AccessShareLock` on `reservations`,
+`reservations_pkey` and `reservations_no_overlap`, and the promise's `ExclusiveLock` on its transaction id)
+and four in payments (`RowExclusiveLock` on `accounts`, `accounts_pkey` and `payments`, and the same
+transaction-id lock). A promise holds them, not a connection, so closing sessions or restarting the app does
+not release them.
+
+**How it was finished.** The decisions table says what to do:
+
+| The decisions table says | On both databases | Why |
+|---|---|---|
+| `commit` | `COMMIT PREPARED` | The app decided before it died. A database may already have been told; finishing the other way would split the job. |
+| nothing for that reservation | `ROLLBACK PREPARED` | The decision is always written first, so nobody can have been told to commit. |
+| `abort` | `ROLLBACK PREPARED` | The app decided to undo it. |
+
+R108 said `commit`, so `COMMIT PREPARED 'booking-R108'` in the hotel database and
+`COMMIT PREPARED 'payment-R108'` in payments, never the other way round. Omar's request then answered
+`409 Unavailable`: R7 is Maya's for 12-14 November. Maya has 20.00 left, Omar still 380.00, and
+`pg_prepared_xacts` was empty on both servers.
