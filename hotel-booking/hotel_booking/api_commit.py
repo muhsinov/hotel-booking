@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Callable, Protocol
 
 from sqlalchemy import Engine, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 # SQLSTATE classes that mean the server could not be reached or went away (08 connection, 57 operator intervention).
@@ -96,6 +96,17 @@ class TwoPhaseCommit:
             participant.rollback_prepared(f"{participant.name}-{transaction}")
 
 
+def settle(coordinator: TwoPhaseCommit, taken_for: str | None, saved: Callable[[str], bool],
+           save_hotel_only: Callable[[], None], participants: Callable[[], list[Participant]]) -> Outcome | None:
+    """The end of a request. Only the hotel database changed (no deposit: a cancel, a replay of a key; or the
+    booking was refused after its deposit was taken, which rolls back with the payments session): commit it
+    alone and return None. Otherwise both changed: they commit together, or neither does."""
+    if taken_for is None or not saved(taken_for):
+        save_hotel_only()
+        return None
+    return coordinator.commit(taken_for, participants())
+
+
 def one_line(error: Exception) -> str:
     return str(getattr(error, "orig", error)).strip().splitlines()[0]
 
@@ -129,7 +140,7 @@ class PostgresParticipant:
         try:
             self._finish(f"COMMIT PREPARED '{gid}'")
             return True
-        except DBAPIError as error:
+        except SQLAlchemyError as error:  # a database error, or a timeout waiting for a pooled connection
             print(f"COMMIT PREPARED '{gid}' failed ({one_line(error)}).")
             return False
 
@@ -140,8 +151,8 @@ class PostgresParticipant:
             return
         try:
             self._finish(f"ROLLBACK PREPARED '{gid}'")
-        except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) == UNDEFINED_OBJECT:
+        except SQLAlchemyError as error:
+            if getattr(getattr(error, "orig", None), "sqlstate", None) == UNDEFINED_OBJECT:
                 return  # it never promised: nothing to undo
             print(f"Not finished: ROLLBACK PREPARED '{gid}' failed ({one_line(error)}); undo it by hand.")
 
@@ -166,6 +177,6 @@ class PostgresDecisionLog:
                 session.execute(text("INSERT INTO decisions (reservation_id, decision) VALUES (:id, :decision)"),
                                 {"id": transaction, "decision": decision})
             return True
-        except DBAPIError as error:
+        except SQLAlchemyError as error:  # a database error, or a timeout waiting for a pooled connection
             print(f"The decision {decision} for {transaction} was not written ({one_line(error)}).")
             return False

@@ -26,7 +26,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTim
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, NotBooked, ReplicaUnavailable, Stats, create_app
-from hotel_booking.api_commit import Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit
+from hotel_booking.api_commit import Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit, settle
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import (
@@ -153,11 +153,9 @@ def run_api() -> None:
             out = BufferedNotificationSender()
             yield BookingService(rooms, CountingReservationStore(store, stats), deposits, out,
                                  slow_step_seconds=slow_step, idempotency=PostgresIdempotencyStore(session))
-            if deposits.taken_for is None or not store.saved(deposits.taken_for):
-                # No deposit (a cancel, a retry answered from its key), or the booking was refused after
-                # the deposit was taken: only the hotel database changes; the payments session rolls back.
-                store.save_changes()
-            elif coordinator.commit(deposits.taken_for, [
+            # No deposit (a cancel, a retry answered from its key), or the booking was refused after the
+            # deposit was taken: only the hotel database changes. Otherwise both commit, or neither does.
+            if settle(coordinator, deposits.taken_for, store.saved, store.save_changes, lambda: [
                 PostgresParticipant("booking", session, hotel_commits),
                 PostgresParticipant("payment", payments_session, payments_commits),
             ]) == Outcome.ABORTED:

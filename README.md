@@ -33,7 +33,8 @@ docker compose up -d --wait db cache
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p11-idempotency.sql
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p12-replication.sql
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p12b-decisions.sql
-docker compose up -d db replica payments           # db and replica restart for max_prepared_transactions=10; the volumes stay
+docker compose up -d payments
+docker compose up -d --force-recreate replica     # a running replica keeps max_prepared_transactions=0 and pauses replay without this; the volumes stay
 ```
 
 From the same directory, use a second terminal with the virtual environment active to run the checks and lab clients.

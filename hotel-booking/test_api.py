@@ -12,9 +12,10 @@ from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
-from hotel_booking.api import CountingReservationStore, ReplicaUnavailable, Stats, create_app
+from hotel_booking.api import CountingReservationStore, NotBooked, ReplicaUnavailable, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.payments import PaymentStatus
 from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, StoredBooking
 from hotel_booking.reservations.internal import InMemoryReservationStore
@@ -274,6 +275,36 @@ class DepositTests(unittest.TestCase):
         self.assertEqual("DepositDeclined", refused.json()["title"])
         self.assertEqual(0, store.count(), "no booking was saved")
         self.assertEqual(Decimal(100), payments.balances["ali@example.com"], "and no money was taken")
+
+    def test_payments_that_do_not_answer_book_nothing(self):
+        class Unreachable:
+            def take_deposit(self, reservation_id, guest_email, amount):
+                return PaymentStatus.UNAVAILABLE
+
+        store = InMemoryReservationStore()
+        client = new_client(store, payments=Unreachable())
+
+        refused = client.post("/reservations", json=MAYA)
+
+        self.assertEqual(503, refused.status_code)
+        self.assertEqual("NotBooked", refused.json()["title"])
+        self.assertEqual(0, store.count())
+        self.assertNotIn("hotel-wrote-at", refused.cookies)
+
+    def test_a_commit_that_fails_to_promise_answers_503_not_booked(self):
+        @contextmanager
+        def unit_of_work():
+            yield BookingService([R7, R8], InMemoryReservationStore(), InMemoryPaymentService(STARTING_BALANCES),
+                                 EmailNotificationSender(), idempotency=TestIdempotencyStore())
+            raise NotBooked("The two databases could not both promise to commit, so nothing was booked.")
+
+        client = TestClient(create_app([R7, R8], unit_of_work, Stats(), AvailabilityCache(InMemoryKeyValueStore())))
+
+        refused = client.post("/reservations", json=MAYA)
+
+        self.assertEqual(503, refused.status_code)
+        self.assertEqual("NotBooked", refused.json()["title"])
+        self.assertNotIn("hotel-wrote-at", refused.cookies)
 
 
 if __name__ == "__main__":
