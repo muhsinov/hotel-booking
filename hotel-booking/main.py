@@ -25,13 +25,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
-from hotel_booking.api import CountingReservationStore, ReplicaUnavailable, Stats, create_app
+from hotel_booking.api import CountingReservationStore, NotBooked, ReplicaUnavailable, Stats, create_app
+from hotel_booking.api_commit import Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import (
     InMemoryReservationStore, PostgresIdempotencyStore, PostgresReservationStore,
 )
-from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService, PostgresPaymentService
 from hotel_booking.notifications.internal import BufferedNotificationSender, EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
@@ -106,6 +107,28 @@ def run_api() -> None:
         connect_args={"connect_timeout": 2,
                       "options": "-c statement_timeout=1500 -c default_transaction_read_only=on"},
     )
+    # P12b: the payments database, a second PostgreSQL that commits on its own. A stopped one must
+    # answer at once, so a booking is refused in two seconds rather than hanging. pool_pre_ping checks a
+    # pooled connection before using it, so a payments database that was stopped and started again is
+    # simply connected to afresh. 127.0.0.1, not localhost: the ports are bound to 127.0.0.1, and a
+    # localhost that tries ::1 first would spend the whole 2 seconds before it connected.
+    payments_url = f"postgresql+psycopg://hotel:hotel@127.0.0.1:{os.getenv('HOTEL_PAYMENTS_PORT', '5434')}/payments"
+    payments_engine = create_engine(payments_url, pool_pre_ping=True, connect_args={"connect_timeout": 2})
+    # The coordinator's own small pools, one per database. COMMIT PREPARED and the decision never wait
+    # for a connection a request is holding, and nothing connects until it is needed.
+    hotel_commits = create_engine(engine.url.set(host="127.0.0.1"), pool_size=2, max_overflow=0, pool_pre_ping=True)
+    payments_commits = create_engine(payments_url, pool_size=2, max_overflow=0, pool_pre_ping=True,
+                                     connect_args={"connect_timeout": 2})
+
+    def between_phases(transaction: str) -> None:
+        # Step 5: the coordinator dies after the decision is written and before anybody is told.
+        # os._exit stops the process at once, the way a crash does: nothing unwinds, nothing is sent.
+        if os.getenv("HOTEL_CRASH_BETWEEN_PHASES") == "1":
+            print(f"HOTEL_CRASH_BETWEEN_PHASES: booking-{transaction} and payment-{transaction} are prepared "
+                  "and the decision is written; stopping before either database is told.", flush=True)
+            os._exit(1)
+
+    coordinator = TwoPhaseCommit(PostgresDecisionLog(hotel_commits), between_phases)
     rooms = PostgresRoomCatalog(engine).all()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
@@ -121,12 +144,25 @@ def run_api() -> None:
     @contextmanager
     def unit_of_work():
         # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
-        with Session(engine) as session:
+        # P12b adds a second transaction, in the payments database, opened only when a deposit is taken -
+        # so a cancel or a read never needs the payments database. If the body raises, closing both
+        # sessions rolls both transactions back.
+        with Session(engine) as session, Session(payments_engine) as payments_session:
             store = PostgresReservationStore(session, rooms)
+            deposits = PostgresPaymentService(payments_session)
             out = BufferedNotificationSender()
-            yield BookingService(rooms, CountingReservationStore(store, stats), InMemoryPaymentService(STARTING_BALANCES), out,
+            yield BookingService(rooms, CountingReservationStore(store, stats), deposits, out,
                                  slow_step_seconds=slow_step, idempotency=PostgresIdempotencyStore(session))
-            store.save_changes()
+            if deposits.taken_for is None or not store.saved(deposits.taken_for):
+                # No deposit (a cancel, a retry answered from its key), or the booking was refused after
+                # the deposit was taken: only the hotel database changes; the payments session rolls back.
+                store.save_changes()
+            elif coordinator.commit(deposits.taken_for, [
+                PostgresParticipant("booking", session, hotel_commits),
+                PostgresParticipant("payment", payments_session, payments_commits),
+            ]) == Outcome.ABORTED:
+                # Before any buffered confirmation is sent.
+                raise NotBooked("The two databases could not both promise to commit, so nothing was booked.")
         for message in out.messages:
             notifications.send_confirmation(message)
 
@@ -154,6 +190,9 @@ def run_api() -> None:
     finally:
         notifications.close()
         replica_engine.dispose()
+        payments_commits.dispose()
+        hotel_commits.dispose()
+        payments_engine.dispose()
         engine.dispose()
         print("Confirmation queue drained:", notifications.counts())
 

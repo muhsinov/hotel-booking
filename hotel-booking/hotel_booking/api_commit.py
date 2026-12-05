@@ -8,6 +8,14 @@ from __future__ import annotations
 from enum import Enum
 from typing import Callable, Protocol
 
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+
+# SQLSTATE classes that mean the server could not be reached or went away (08 connection, 57 operator intervention).
+UNREACHABLE_CLASSES = {"08", "57"}
+UNDEFINED_OBJECT = "42704"  # ROLLBACK PREPARED of a name that does not exist
+
 
 class Outcome(Enum):
     COMMITTED = "committed"
@@ -86,3 +94,78 @@ class TwoPhaseCommit:
         # lost on the way back, its promise may have landed.
         for participant in asked:
             participant.rollback_prepared(f"{participant.name}-{transaction}")
+
+
+def one_line(error: Exception) -> str:
+    return str(getattr(error, "orig", error)).strip().splitlines()[0]
+
+
+class PostgresParticipant:
+    """One PostgreSQL database in a two-phase commit, holding one request's open transaction."""
+
+    def __init__(self, name: str, session: Session, commits: Engine) -> None:
+        self.name = name
+        # The request's own transaction there: PREPARE TRANSACTION turns it into a promise.
+        self._session = session
+        # The coordinator's own small pool to the same database. COMMIT PREPARED may not run inside a
+        # transaction block, and it must never wait for a connection a request is still holding.
+        self._commits = commits
+        # True when PostgreSQL itself answered PREPARE with an error. Then this transaction made no
+        # promise, and the name may even be another transaction's (42710, "already in use").
+        self._answered_no = False
+
+    def prepare(self, gid: str) -> bool:
+        try:
+            # gid is built from a reservation id the sequence handed out (R101), never from a request.
+            self._session.execute(text(f"PREPARE TRANSACTION '{gid}'"))
+            return True
+        except DBAPIError as error:
+            state = getattr(error.orig, "sqlstate", None)
+            self._answered_no = state is not None and state[:2] not in UNREACHABLE_CLASSES
+            print(f"{gid} did not promise ({one_line(error)}).")
+            return False
+
+    def commit_prepared(self, gid: str) -> bool:
+        try:
+            self._finish(f"COMMIT PREPARED '{gid}'")
+            return True
+        except DBAPIError as error:
+            print(f"COMMIT PREPARED '{gid}' failed ({one_line(error)}).")
+            return False
+
+    def rollback_prepared(self, gid: str) -> None:
+        if self._answered_no:
+            # It said no out loud, so there is no promise of ours under this name - and undoing the
+            # name could undo somebody else's job. Only a lost answer may hide a promise that landed.
+            return
+        try:
+            self._finish(f"ROLLBACK PREPARED '{gid}'")
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) == UNDEFINED_OBJECT:
+                return  # it never promised: nothing to undo
+            print(f"Not finished: ROLLBACK PREPARED '{gid}' failed ({one_line(error)}); undo it by hand.")
+
+    def _finish(self, statement: str) -> None:
+        with self._commits.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(text(statement))
+
+
+class PostgresDecisionLog:
+    """The coordinator's log: the decisions table in the hotel database (db/p12b-decisions.sql).
+
+    Each decision is its own short transaction on the coordinator's own pool, so it is committed -
+    and readable by anybody - before either database is told to finish.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def write(self, transaction: str, decision: str) -> bool:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.execute(text("INSERT INTO decisions (reservation_id, decision) VALUES (:id, :decision)"),
+                                {"id": transaction, "decision": decision})
+            return True
+        except DBAPIError as error:
+            print(f"The decision {decision} for {transaction} was not written ({one_line(error)}).")
+            return False

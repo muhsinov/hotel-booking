@@ -114,6 +114,7 @@ class PostgresReservationStore:
         self._session = session
         self._rooms = {room.number: room for room in rooms}
         self._loaded: list[tuple[ReservationRow, Reservation]] = []
+        self._saved: set[str] = set()
 
     def count(self) -> int:
         return self._session.scalar(select(func.count()).select_from(ReservationRow))
@@ -137,6 +138,7 @@ class PostgresReservationStore:
                 with self._session.begin_nested():
                     self._session.add(row)
                     self._session.flush()
+                self._saved.add(reservation.id)
                 return
             except DBAPIError as error:
                 code = getattr(error.orig, "sqlstate", None)
@@ -146,6 +148,10 @@ class PostgresReservationStore:
                     raise OverlapRejected(
                         f"{reservation.room.number} already has a confirmed reservation for these nights.") from error
                 raise
+
+    def saved(self, reservation_id: str) -> bool:
+        """True once save() wrote this reservation in this request. P12b: only then is a deposit committed."""
+        return reservation_id in self._saved
 
     def find(self, reservation_id: str) -> Reservation | None:
         row = self._session.get(ReservationRow, reservation_id)
