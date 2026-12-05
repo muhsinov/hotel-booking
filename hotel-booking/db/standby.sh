@@ -20,4 +20,5 @@ if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
     trap - EXIT
 fi
 
-exec docker-entrypoint.sh postgres -c hot_standby=on
+# P12b: a standby must allow at least as many prepared transactions as the primary, or it stops replaying.
+exec docker-entrypoint.sh postgres -c hot_standby=on -c max_prepared_transactions=10

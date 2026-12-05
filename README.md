@@ -19,19 +19,21 @@ cd hotel-booking
 python -m venv .venv
 ./.venv/Scripts/Activate.ps1
 python -m pip install -r requirements.txt
-docker compose up -d                              # primary 15432, replica 5433, Redis 16379
+docker compose up -d                              # primary 15432, replica 5433, payments 5434, Redis 16379
 $env:HOTEL_DB_PORT = "15432"
+$env:HOTEL_PAYMENTS_PORT = "5434"
 $env:HOTEL_REDIS_PORT = "16379"
 python main.py                                    # API on http://localhost:5080
 ```
 
-For an existing volume, run these commands in place of `docker compose up -d`. The migrations preserve current bookings. A fresh volume runs both automatically.
+For an existing volume, run these commands in place of `docker compose up -d`. The migrations preserve current bookings. A fresh volume runs all three automatically.
 
 ```powershell
 docker compose up -d --wait db cache
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p11-idempotency.sql
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p12-replication.sql
-docker compose up -d replica
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U hotel -d hotel -f /docker-entrypoint-initdb.d/p12b-decisions.sql
+docker compose up -d db replica payments           # db and replica restart for max_prepared_transactions=10; the volumes stay
 ```
 
 From the same directory, use a second terminal with the virtual environment active to run the checks and lab clients.

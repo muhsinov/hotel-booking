@@ -2,7 +2,8 @@
 services:
   db:
     image: postgres:18
-    command: [postgres, -c, hba_file=/etc/postgresql/hotel-pg_hba.conf, -c, max_slot_wal_keep_size=512MB]
+    # P12b: up to 10 prepared transactions at a time. The default is 0, which refuses PREPARE TRANSACTION.
+    command: [postgres, -c, hba_file=/etc/postgresql/hotel-pg_hba.conf, -c, max_slot_wal_keep_size=512MB, -c, max_prepared_transactions=10]
     environment:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
@@ -13,6 +14,7 @@ services:
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # runs once, on the first start
       - ./db/p11-idempotency.sql:/docker-entrypoint-initdb.d/p11-idempotency.sql:ro
       - ./db/p12-replication.sql:/docker-entrypoint-initdb.d/p12-replication.sql:ro
+      - ./db/p12b-decisions.sql:/docker-entrypoint-initdb.d/p12b-decisions.sql:ro
       - ./db/pg_hba.conf:/etc/postgresql/hotel-pg_hba.conf:ro
       - hotel-data:/var/lib/postgresql                          # the data survives a restart
     healthcheck:
@@ -33,6 +35,25 @@ services:
       - ./db/standby.sh:/usr/local/bin/hotel-standby.sh:ro
       - replica-data:/var/lib/postgresql
 
+  # P12b: the payments database - not a copy of db, a different database that commits on its own.
+  payments:
+    image: postgres:18
+    command: [postgres, -c, max_prepared_transactions=10]
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: hotel
+      POSTGRES_PASSWORD: hotel       # for your laptop only
+    ports:
+      - "127.0.0.1:5434:5432"        # the app reads HOTEL_PAYMENTS_PORT (default 5434)
+    volumes:
+      - ./db/payments.sql:/docker-entrypoint-initdb.d/payments.sql:ro   # runs once, on the first start
+      - payments-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, hotel, -d, payments]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
   cache:
     image: redis:8
     ports:
@@ -42,3 +63,4 @@ services:
 volumes:
   hotel-data:
   replica-data:
+  payments-data:
