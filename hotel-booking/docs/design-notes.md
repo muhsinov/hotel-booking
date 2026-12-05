@@ -268,3 +268,10 @@ free-room search reads Redis.
   nextval 101, refused an overlapping 13-15 Nov insert and accepted Nora's 14-16 Nov.
 - Local difference, as before: PostgreSQL on 15432 and Redis on 16379 (HOTEL_DB_PORT, HOTEL_REDIS_PORT).
 
+
+# P12b design notes
+
+- A booking now takes a deposit of 120 EUR a night from a second PostgreSQL (the payments database). The two
+  databases commit on their own, so P12b commits them with two-phase commit, with the app as coordinator
+  (`docs/two-databases.md`, `docs/adr-007-two-phase-commit.md`).
+- This replaces the 30% deposit rule in `docs/contexts.md` (rule 6) for now; P17 may bring it back.
