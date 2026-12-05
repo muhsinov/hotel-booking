@@ -11,7 +11,7 @@ Practices P01-P12 of the course, group 23-309 SW, done in Python.
 ## hotel-booking
 
 A modular monolith (Rooms, Reservations, Payments, Notifications) with a FastAPI HTTP API, a PostgreSQL
-primary and read replica, and Redis. The PostgreSQL exclusion constraint prevents two Confirmed reservations
+primary and read replica, a second PostgreSQL for the guests' deposits, and Redis. The PostgreSQL exclusion constraint prevents two Confirmed reservations
 from sharing a night in the same room.
 
 ```powershell
@@ -46,11 +46,12 @@ python main.py --race                             # two guests, one room, in mem
 python tools/race_http.py                         # the HTTP race (P09): start the API with HOTEL_SLOW_STEP=1 first
 python tools/burst.py                             # inspect the confirmation queue (P10)
 python tools/retry_booking.py docs/requests/maya-r7.json --key my-booking-key
+python tools/commit_cost.py                       # what two-phase commit costs (P12b), on scratch tables
 ```
 
 Docs are in `hotel-booking/docs/`: requirements, quality scenarios, contexts, design notes, ADR-001
 (modular monolith), ADR-002 (Redis cache), ADR-003 (booking concurrency), the OpenAPI contract, the
 capacity estimate, the cache experiment, the race interleaving, the P10 queue trace and ADR-004,
-ADR-005 for safe retries, and the P12 replica lag measurements and ADR-006.
+ADR-005 for safe retries, the P12 replica lag measurements and ADR-006, and for P12b the half-finished booking traced by hand (`two-databases.md`), the cost of two-phase commit and ADR-007.
 
 The diagrams from `hotel-booking/docs/diagrams.drawio` (P03-P06) are also on Miro: [Hotel Booking - Diagrams (P03-P06)](https://miro.com/app/board/uXjVEGMMG3Q=/)
