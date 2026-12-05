@@ -39,6 +39,10 @@ WRITE_COOKIE = "hotel-wrote-at"
 PRIMARY_READ_SECONDS = 5
 
 
+class NotBooked(Exception):
+    """The booking could not be committed in both databases, so nothing was booked."""
+
+
 class ReplicaUnavailable(Exception):
     """The replica did not serve the read. It may be retried on the primary."""
 
@@ -112,6 +116,10 @@ def to_http(result: BookingResult) -> JSONResponse:
                              "notificationFailed": result.notification_failed}, 201)
     if result.outcome == "Unavailable":
         return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
+    if result.outcome == "DepositDeclined":
+        return problem(402, "DepositDeclined", "The deposit for this stay could not be taken.")
+    if result.outcome == "PaymentsUnavailable":
+        return problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
 
 
@@ -212,6 +220,8 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
                     result, replay = service.reserve_with_key(guest, room, stay, keys[0], request_hash)
         except IdempotencyKeyReused:
             return problem(422, "IdempotencyKeyReused", "This key was used for a different request.")
+        except NotBooked as error:
+            return problem(503, "NotBooked", str(error))
         if result.outcome == "Accepted" and not replay:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
         response = to_http(result)

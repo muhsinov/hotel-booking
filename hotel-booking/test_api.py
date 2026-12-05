@@ -8,12 +8,14 @@ import time
 import unittest
 from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
 from hotel_booking.api import CountingReservationStore, ReplicaUnavailable, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, StoredBooking
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
@@ -67,11 +69,12 @@ class TestIdempotencyStore:
 
 
 def new_client(store: InMemoryReservationStore | None = None, slow_step_seconds: float = 0,
-               *, replica_reads=None, clock=time.time) -> TestClient:
+               *, payments: InMemoryPaymentService | None = None, replica_reads=None, clock=time.time) -> TestClient:
     """The web app with the in-memory store and cache; FastAPI's TestClient sends the requests without a network."""
     stats = Stats()
     store = store if store is not None else InMemoryReservationStore()
-    service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailNotificationSender(),
+    payments = payments if payments is not None else InMemoryPaymentService(STARTING_BALANCES)
+    service = BookingService([R7, R8], CountingReservationStore(store, stats), payments, EmailNotificationSender(),
                              slow_step_seconds=slow_step_seconds, idempotency=TestIdempotencyStore())
 
     @contextmanager
@@ -167,7 +170,7 @@ class ApiTests(unittest.TestCase):
 
         @contextmanager
         def replica_reads():
-            yield BookingService([R7, R8], behind, EmailNotificationSender())
+            yield BookingService([R7, R8], behind, InMemoryPaymentService(STARTING_BALANCES), EmailNotificationSender())
 
         writer = new_client(replica_reads=replica_reads, clock=lambda: now)
         book = writer.post("/reservations", json=MAYA)
@@ -244,6 +247,33 @@ class ApiTests(unittest.TestCase):
             store.save(Reservation("R102", Guest("Omar", "omar@example.com"), R7,
                                    DateRange(date(2026, 11, 13), date(2026, 11, 15))))
         self.assertEqual(1, store.confirmed_for(R7, DateRange(date(2026, 11, 12), date(2026, 11, 15))))
+
+
+class DepositTests(unittest.TestCase):
+    """P12b: a booking takes 120 EUR a night from the guest's account, or is not made."""
+
+    def test_a_booking_takes_the_deposit(self):
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        client = new_client(payments=payments)
+
+        booked = client.post("/reservations", json=MAYA)  # R7, 12-14 November: two nights
+
+        self.assertEqual(201, booked.status_code)
+        self.assertEqual({"R101": Decimal(240)}, payments.taken)
+        self.assertEqual(Decimal(260), payments.balances["maya@example.com"], "500 - 240")
+
+    def test_a_declined_deposit_books_nothing(self):
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        store = InMemoryReservationStore()
+        client = new_client(store, payments=payments)
+
+        # Ali has 100 EUR in his account; two nights cost 240.
+        refused = client.post("/reservations", json=dict(MAYA, guestName="Ali", guestEmail="ali@example.com"))
+
+        self.assertEqual(402, refused.status_code)
+        self.assertEqual("DepositDeclined", refused.json()["title"])
+        self.assertEqual(0, store.count(), "no booking was saved")
+        self.assertEqual(Decimal(100), payments.balances["ali@example.com"], "and no money was taken")
 
 
 if __name__ == "__main__":

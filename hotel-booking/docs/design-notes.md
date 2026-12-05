@@ -120,7 +120,7 @@ Run before moving anything (P05 code, unchanged since P04):
 |---|---|---|
 | Rooms | Room, the room catalog promise (RoomCatalog) | InMemoryRoomCatalog |
 | Reservations | BookingService, BookingResult, Reservation, DateRange, Guest, ReservationStatus, the store promise (ReservationStore) | InMemoryReservationStore |
-| Payments | PaymentStatus, the payment service promise (PaymentService) | SimulatedPaymentService |
+| Payments | PaymentStatus, the payment service promise (PaymentService) | InMemoryPaymentService, PostgresPaymentService |
 | Notifications | Confirmation, the notification sender promise (NotificationSender) | EmailNotificationSender, SmsNotificationSender |
 
 Note from Step 2 (Python only): creating the empty package `hotel_booking/notifications/` next to the old

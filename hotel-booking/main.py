@@ -31,6 +31,7 @@ from hotel_booking.reservations import BookingResult, BookingService, DateRange,
 from hotel_booking.reservations.internal import (
     InMemoryReservationStore, PostgresIdempotencyStore, PostgresReservationStore,
 )
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.notifications.internal import BufferedNotificationSender, EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
@@ -54,7 +55,7 @@ def free_rooms_line(service: BookingService, stay: DateRange) -> str:
 def demo() -> None:
     store = InMemoryReservationStore()
     email = EmailNotificationSender()
-    service = BookingService(CATALOG.all(), store, email)
+    service = BookingService(CATALOG.all(), store, InMemoryPaymentService(STARTING_BALANCES), email)
     print(free_rooms_line(service, nov(12, 14)))
     print(f"Maya books R7 {nov(12, 14)}: {service.reserve(MAYA, R7, nov(12, 14))}")
     print(f"Omar books R7 {nov(13, 15)}: {service.reserve(OMAR, R7, nov(13, 15))}")
@@ -68,7 +69,8 @@ def demo() -> None:
 
 def race() -> None:
     store = InMemoryReservationStore()
-    service = BookingService(CATALOG.all(), store, EmailNotificationSender(), slow_step_seconds=0.5)
+    service = BookingService(CATALOG.all(), store, InMemoryPaymentService(STARTING_BALANCES),
+                             EmailNotificationSender(), slow_step_seconds=0.5)
     stay = nov(12, 14)
     results: dict[str, BookingResult] = {}
 
@@ -122,7 +124,7 @@ def run_api() -> None:
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
             out = BufferedNotificationSender()
-            yield BookingService(rooms, CountingReservationStore(store, stats), out,
+            yield BookingService(rooms, CountingReservationStore(store, stats), InMemoryPaymentService(STARTING_BALANCES), out,
                                  slow_step_seconds=slow_step, idempotency=PostgresIdempotencyStore(session))
             store.save_changes()
         for message in out.messages:
@@ -133,7 +135,8 @@ def run_api() -> None:
         try:
             with Session(replica_engine) as session:
                 store = PostgresReservationStore(session, rooms)
-                yield BookingService(rooms, CountingReservationStore(store, stats), BufferedNotificationSender())
+                yield BookingService(rooms, CountingReservationStore(store, stats), InMemoryPaymentService(STARTING_BALANCES),
+                                     BufferedNotificationSender())  # reads only: it never takes a deposit
         except PoolTimeout as error:
             raise ReplicaUnavailable from error
         except DBAPIError as error:

@@ -5,6 +5,7 @@ from datetime import date
 from hotel_booking.reservations import BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.notifications.internal import SmsNotificationSender
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.rooms import Room
 
 R7 = Room("R7", "Standard")
@@ -35,7 +36,7 @@ def new_service(sender=None):
     """The only place that builds the service: a refactoring changes this function, not every test."""
     store = InMemoryReservationStore()
     sender = sender if sender is not None else FakeNotificationSender()
-    return BookingService([R7, R8], store, sender), store, sender
+    return BookingService([R7, R8], store, InMemoryPaymentService(STARTING_BALANCES), sender), store, sender
 
 
 class BookingServiceTests(unittest.TestCase):
