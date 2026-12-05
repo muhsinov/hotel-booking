@@ -50,3 +50,5 @@ Docs are in `hotel-booking/docs/`: requirements, quality scenarios, contexts, de
 (modular monolith), ADR-002 (Redis cache), ADR-003 (booking concurrency), the OpenAPI contract, the
 capacity estimate, the cache experiment, the race interleaving, the P10 queue trace and ADR-004,
 ADR-005 for safe retries, and the P12 replica lag measurements and ADR-006.
+
+The diagrams from `docs/diagrams.drawio` (P03-P06) are also on Miro: [Hotel Booking - Diagrams (P03-P06)](https://miro.com/app/board/uXjVEGMMG3Q=/)
