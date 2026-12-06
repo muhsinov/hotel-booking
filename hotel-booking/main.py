@@ -102,10 +102,10 @@ def race() -> None:
 def run_api() -> None:
     # The wiring for the web app: PostgreSQL and Redis from docker-compose.yml. HOTEL_DB_PORT and
     # HOTEL_REDIS_PORT are set when 5432 or 6379 is taken (on this laptop: 15432 and 16379).
-    engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
+    engine = create_engine(f"postgresql+psycopg://hotel:hotel@127.0.0.1:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
     replica_port = os.getenv("HOTEL_REPLICA_PORT", "5433")
     replica_engine = create_engine(
-        f"postgresql+psycopg://hotel:hotel@localhost:{replica_port}/hotel",
+        f"postgresql+psycopg://hotel:hotel@127.0.0.1:{replica_port}/hotel",
         pool_pre_ping=True, pool_timeout=2,
         connect_args={"connect_timeout": 2,
                       "options": "-c statement_timeout=1500 -c default_transaction_read_only=on"},
@@ -133,7 +133,7 @@ def run_api() -> None:
 
     coordinator = TwoPhaseCommit(PostgresDecisionLog(hotel_commits), between_phases)
     rooms = PostgresRoomCatalog(engine).all()
-    redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
+    redis = Redis(host="127.0.0.1", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
     # P12b: without the decisions table or prepared transactions, every booking with a deposit would end
     # as two stuck promises holding locks. Stop here instead and say what to run.
