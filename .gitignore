@@ -24,7 +24,7 @@ dist/
 .DS_Store
 Thumbs.db
 *.bak
-.claude/settings.local.json
+.claude/
 
 # runtime output
 *.log
