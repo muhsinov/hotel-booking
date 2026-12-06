@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Callable, Protocol
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,34 @@ class DecisionNotWritten(Exception):
     def __init__(self, transaction: str) -> None:
         super().__init__(f"The decision for {transaction} was not written.")
         self.transaction = transaction
+
+
+class SetupMissing(Exception):
+    """The databases cannot run two-phase commit yet. Starting anyway would leave every booking with a
+    deposit as two stuck promises, so the app stops and says what to run."""
+
+
+def check_setup(has_decisions: bool, prepared_slots: dict[str, int]) -> None:
+    """Raises SetupMissing, naming every missing piece, unless both databases can finish a booking."""
+    problems = []
+    if not has_decisions:
+        problems.append("The decisions table is missing in the hotel database: run db/p12b-decisions.sql "
+                        "(README, the commands for an existing volume).")
+    for name, slots in prepared_slots.items():
+        if slots < 1:
+            problems.append(f"max_prepared_transactions is {slots} in the {name} database: recreate it with "
+                            "the commands for an existing volume in the README.")
+    if problems:
+        raise SetupMissing("\n".join(problems))
+
+
+def has_decisions_table(engine: Engine) -> bool:
+    return inspect(engine).has_table("decisions")
+
+
+def prepared_slots(engine: Engine) -> int:
+    with engine.connect() as connection:
+        return int(connection.execute(text("SHOW max_prepared_transactions")).scalar_one())
 
 
 class Participant(Protocol):

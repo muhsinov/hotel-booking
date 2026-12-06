@@ -26,7 +26,10 @@ from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTim
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, NotBooked, ReplicaUnavailable, Stats, create_app
-from hotel_booking.api_commit import Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit, settle
+from hotel_booking.api_commit import (
+    Outcome, PostgresDecisionLog, PostgresParticipant, SetupMissing, TwoPhaseCommit, check_setup,
+    has_decisions_table, prepared_slots, settle,
+)
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import (
@@ -132,6 +135,13 @@ def run_api() -> None:
     rooms = PostgresRoomCatalog(engine).all()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
+    # P12b: without the decisions table or prepared transactions, every booking with a deposit would end
+    # as two stuck promises holding locks. Stop here instead and say what to run.
+    try:
+        check_setup(has_decisions_table(hotel_commits),
+                    {"hotel": prepared_slots(hotel_commits), "payments": prepared_slots(payments_commits)})
+    except SetupMissing as missing:
+        sys.exit(str(missing))
     cache = AvailabilityCache(RedisKeyValueStore(redis))
     slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))  # P09: widen the gap between check and save
     notifications = QueuedNotificationSender(

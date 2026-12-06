@@ -1,11 +1,12 @@
 """P12b: the two-phase commit coordinator, tested with databases that only write down what they were asked."""
 import unittest
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import QueuePool
 
 from hotel_booking.api_commit import (
-    DecisionNotWritten, Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit, settle,
+    DecisionNotWritten, Outcome, PostgresDecisionLog, PostgresParticipant, SetupMissing, TwoPhaseCommit,
+    check_setup, has_decisions_table, settle,
 )
 
 
@@ -154,6 +155,32 @@ class PoolTimeoutTests(unittest.TestCase):
 
     def test_rollback_prepared_does_not_raise(self) -> None:
         PostgresParticipant("booking", None, self.exhausted_engine()).rollback_prepared("booking-R101")
+
+
+class SetupCheckTests(unittest.TestCase):
+    """The app refuses to start when a booking could only end as two stuck promises."""
+
+    def test_a_ready_setup_passes(self) -> None:
+        check_setup(True, {"hotel": 10, "payments": 10})
+
+    def test_a_missing_decisions_table_names_the_script_to_run(self) -> None:
+        with self.assertRaises(SetupMissing) as caught:
+            check_setup(False, {"hotel": 10, "payments": 10})
+        self.assertIn("db/p12b-decisions.sql", str(caught.exception))
+
+    def test_a_database_without_prepared_transactions_is_named(self) -> None:
+        with self.assertRaises(SetupMissing) as caught:
+            check_setup(True, {"hotel": 10, "payments": 0})
+        self.assertIn("payments", str(caught.exception))
+        self.assertIn("max_prepared_transactions", str(caught.exception))
+        self.assertNotIn("hotel database", str(caught.exception))
+
+    def test_the_decisions_table_is_found_only_when_it_exists(self) -> None:
+        engine = create_engine("sqlite://")
+        self.assertFalse(has_decisions_table(engine))
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE decisions (reservation_id text PRIMARY KEY)"))
+        self.assertTrue(has_decisions_table(engine))
 
 
 if __name__ == "__main__":
