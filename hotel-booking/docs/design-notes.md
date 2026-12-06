@@ -275,3 +275,34 @@ free-room search reads Redis.
   databases commit on their own, so P12b commits them with two-phase commit, with the app as coordinator
   (`docs/two-databases.md`, `docs/adr-007-two-phase-commit.md`).
 - This replaces the 30% deposit rule in `docs/contexts.md` (rule 6) for now; P17 may bring it back.
+
+## After
+
+Run on 7 December 2026 against my running lab (the `hotel-booking` Compose project, its 15 November volume),
+not a throwaway one. `python main.py` with HOTEL_DB_PORT=15432, HOTEL_REDIS_PORT=16379, HOTEL_PAYMENTS_PORT=5434.
+
+- Upgrade of the existing volume. Before: 19 reservations, only `rooms` and `reservations` (P11 and P12 had
+  never been run on this volume). I ran `docker compose up -d --wait db cache`, then the psql lines for
+  `p11-idempotency.sql`, `p12-replication.sql` and `p12b-decisions.sql`, then `docker compose up -d payments`
+  and `docker compose up -d replica` (a new replica volume, copied from the primary). After: still 19
+  reservations, `decisions` empty, `max_prepared_transactions` 10 on db, replica and payments, accounts
+  ali 100.00 and maya, nora, omar 500.00, `pg_is_in_recovery()` t on the replica, `pg_stat_replication`
+  `hotel_replica streaming async`.
+- My lab already held Nora's R8 20-22 Nov (R103) and Maya's R7 12-14 Nov (R122), so `nora-r8.json` and
+  `ali-r7.json` would answer 409 before any deposit. I used Nora R8 24-26 Nov and Ali R7 16-18 Nov instead.
+- Nora R8 24-26 Nov, key live-nora-1 -> 201 R124; Nora 500.00 -> 260.00; `decisions` R124=commit.
+  Ali R7 16-18 Nov -> 402 DepositDeclined (240 > 100); Ali stays 100.00, no payment row.
+- `docker compose stop payments`, then `maya-r8.json` with key live-maya-1 -> 503 NotBooked in 2.09 s.
+  `/stats` notificationsAccepted 1 before and 1 after: no confirmation for a booking that was not made.
+  No prepared transaction left, no `idempotency_keys` row for live-maya-1.
+- Payments still stopped: `DELETE /reservations/R122` -> 204 (it also frees R7 12-14 Nov for the race), and
+  the replay of key live-nora-1 -> 201 R124 again with no new deposit. Cancel and replay never needed payments.
+- `docker compose start payments`, the same key live-maya-1 -> 201 R127; Maya 500.00 -> 260.00.
+- `HOTEL_SLOW_STEP=1` and `python tools/race_http.py`: Maya 201 R128, Omar 409 Unavailable. Payments has one
+  new row (R128 maya 240.00); Maya 260.00 -> 20.00, Omar stays 500.00: his deposit was rolled back with his
+  booking.
+- After every case: `pg_prepared_xacts` 0 on both servers. `decisions` holds R124, R127 and R128, all
+  commit: one row per 201 that took a deposit. The replica shows the same 22 reservations.
+- Checks: `python -m unittest` -> `Ran 47 tests` / `OK`; `lint-imports` -> `Contracts: 3 kept, 0 broken.`
+- Local difference: on this laptop a connection to `localhost` tried `::1` first and hung, so main.py now
+  connects to the primary, the replica and Redis on 127.0.0.1 (the payments connections already did).
